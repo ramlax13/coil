@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import type { Socket } from 'node:dgram'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ingestAddress } from '../src/hub/config'
@@ -13,6 +13,7 @@ import {
   allRunning,
   audioTracksOf,
   binaries,
+  copyOfHls,
   explainOnFailure,
   makeTrackClip,
   newEngine,
@@ -380,8 +381,7 @@ describe('audio tracks, end to end', () => {
       )
     ).toEqual([1000, 440])
     // HLS takes one track; it was told to take the second.
-    const playlist = join(hlsDir, 'playlist.m3u8')
-    await waitFor('an HLS playlist', () => existsSync(playlist), 30_000)
+    const playlist = await explainOnFailure(engine, copyOfHls(hlsDir, join(tmp.dir, 'hls-copy')))
     expect(tones(await audioTracksOf(['-i', playlist]))).toEqual([440])
 
     // An encoder that sends two audio tracks over RTMP, Spanish first.

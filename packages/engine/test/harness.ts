@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -181,6 +181,9 @@ export async function audioTracksOf(input: string[]): Promise<AudioTrack[]> {
       ).exec(r.stderr)
       return found ? Number(found[1]) : -Infinity
     })
+    // No measurement at all means ffmpeg could not read the track. Say why, rather than "not a tone".
+    if (levels.every((level) => level === -Infinity))
+      throw new Error(`could not measure audio track ${i + 1} of ${input.at(-1)}:\n${r.stderr.slice(-2000)}`)
     const loudest = Math.max(...levels)
     const others = levels.filter((level) => level !== loudest)
     // A clear winner, or no answer: a track that is silent or carries something else is not a tone.
@@ -196,6 +199,29 @@ export async function audioTracksOf(input: string[]): Promise<AudioTrack[]> {
     })
   }
   return tracks
+}
+
+/**
+ * Copy a live HLS folder once it lists `segments` segments, and return the copy's playlist, marked as
+ * finished. Reading the live one is a race on Windows: an open can be refused while ffmpeg puts a new
+ * playlist in place, and a reader that has it open keeps ffmpeg from replacing it.
+ */
+export async function copyOfHls(dir: string, to: string, segments = 3): Promise<string> {
+  const copy = join(to, 'playlist.m3u8')
+  mkdirSync(to, { recursive: true })
+  await waitFor(`${segments} HLS segments in ${dir}`, () => {
+    try {
+      const playlist = readFileSync(join(dir, 'playlist.m3u8'), 'utf8')
+      const names = playlist.split(/\r?\n/).filter((line) => line.endsWith('.ts'))
+      if (names.length < segments) return false
+      for (const name of names) copyFileSync(join(dir, name), join(to, name))
+      writeFileSync(copy, `${playlist.trimEnd()}\n#EXT-X-ENDLIST\n`)
+      return true
+    } catch {
+      return false // Not there yet, being replaced, or a segment rotated away: look again.
+    }
+  })
+  return copy
 }
 
 /** The program table of an MPEG-TS file: the identifiers a broadcast receiver goes by. */

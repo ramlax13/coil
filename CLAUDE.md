@@ -265,6 +265,8 @@ Run a single integration file with `npx vitest run --project integration package
   files it is syncing. Do not move runtime files (pidfile, hub config, slates, logs) into the project folder.
 - Git Bash's `tar` cannot read zip files; `tools/fetch-binaries` calls Windows' own `tar.exe` by full path.
 - Refused localhost connections take about 2 seconds to fail on Windows. Tests wait on state, not on the clock.
+- Windows refuses to replace a file another program holds open, and can refuse an open while one is being replaced.
+  ffmpeg rewrites an HLS playlist that way, so a test never reads the live one: use `copyOfHls`.
 - After an interrupted test run, check for strays: `tasklist | grep -i -E "ffmpeg|mediamtx"`.
 
 ## Testing expectations
