@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Build output
+out/
+dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# TypeScript
+*.tsbuildinfo
+
+# Testing
+coverage/
+
+# Misc
+*.bak
+*.tmp
+nul
+
+# Claude Code
+.claude/
+
+# Pinned third-party binaries (npm run fetch-binaries)
+.binaries/
+
+# Real secrets for the examples
+examples/secrets.json
+
+# Built editor
+apps/desktop/dist/
+
+# Built and packaged desktop app
+apps/desktop/out/
+apps/desktop/release/

@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "two-languages",
+  "name": "Two audio tracks: one stream each, and both in a broadcast feed",
+  "nodes": [
+    {
+      "id": "bars",
+      "type": "input.testPattern",
+      "position": { "x": 0, "y": 120 },
+      "config": {
+        "pattern": "bars",
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "tone": true,
+        "audioTrackCount": 2
+      }
+    },
+    {
+      "id": "enc",
+      "type": "process.encode",
+      "position": { "x": 320, "y": 120 },
+      "config": { "width": 1280, "height": 720, "fps": 30, "videoBitrateKbps": 3000 }
+    },
+    {
+      "id": "english",
+      "type": "output.rtmp",
+      "position": { "x": 640, "y": 0 },
+      "config": {
+        "url": "rtmp://127.0.0.1:1936/live",
+        "streamKey": { "$secret": "english_key" },
+        "audioTrack": 1
+      }
+    },
+    {
+      "id": "spanish",
+      "type": "output.rtmp",
+      "position": { "x": 640, "y": 150 },
+      "config": {
+        "url": "rtmp://127.0.0.1:1936/live",
+        "streamKey": { "$secret": "spanish_key" },
+        "audioTrack": 2
+      }
+    },
+    {
+      "id": "broadcast",
+      "type": "output.udp",
+      "position": { "x": 640, "y": 300 },
+      "config": {
+        "host": "239.1.1.1",
+        "port": 5000,
+        "ttl": 1,
+        "audioTracks": "all",
+        "audioLanguages": "eng, spa",
+        "serviceName": "Coil line-up",
+        "serviceId": 1,
+        "pmtPid": 256,
+        "videoPid": 257,
+        "audioPid": 258
+      }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "bars", "target": "enc" },
+    { "id": "e2", "source": "enc", "target": "english" },
+    { "id": "e3", "source": "enc", "target": "spanish" },
+    { "id": "e4", "source": "enc", "target": "broadcast" }
+  ]
+}

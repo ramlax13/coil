@@ -1,0 +1,82 @@
+{
+  "name": "@coil/desktop",
+  "version": "2.0.0-alpha.0",
+  "description": "Coil desktop app: the pipeline editor and its engine in one window",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ramlax13/coil.git",
+    "directory": "apps/desktop"
+  },
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "build": "vite build",
+    "dev:renderer": "vite",
+    "build:desktop": "electron-vite build",
+    "start": "electron .",
+    "package": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@coil/blocks": "*",
+    "@coil/schema": "*",
+    "@vitejs/plugin-react": "^4.3.4",
+    "@xyflow/react": "^12.4.0",
+    "electron": "^45.3.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.0",
+    "zod": "^4.1.0",
+    "zustand": "^5.0.0"
+  },
+  "author": "The Coil authors",
+  "build": {
+    "appId": "app.coil.desktop",
+    "productName": "Coil",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../.binaries/mediamtx/v1.21.2",
+        "to": "binaries",
+        "filter": [
+          "mediamtx.exe",
+          "mediamtx",
+          "LICENSE"
+        ]
+      }
+    ],
+    "electronVersion": "45.3.1",
+    "electronDist": "../../node_modules/electron/dist",
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.video"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo"
+    }
+  }
+}

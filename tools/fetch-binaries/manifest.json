@@ -1,0 +1,29 @@
+{
+  "mediamtx": {
+    "version": "v1.21.2",
+    "baseUrl": "https://github.com/bluenviron/mediamtx/releases/download/v1.21.2/",
+    "executable": { "win32": "mediamtx.exe", "default": "mediamtx" },
+    "assets": {
+      "win32-x64": {
+        "file": "mediamtx_v1.21.2_windows_amd64.zip",
+        "sha256": "a84224f5a490855684e62ba6fb71e80ea2a5e16aed61883bb58380290e93e467"
+      },
+      "linux-x64": {
+        "file": "mediamtx_v1.21.2_linux_amd64.tar.gz",
+        "sha256": "121be6e00397e473a95d83c75f4fcd3819a6af3b0e1a50889cba43ab4fab6a27"
+      },
+      "linux-arm64": {
+        "file": "mediamtx_v1.21.2_linux_arm64.tar.gz",
+        "sha256": "180a235374a548d9133cdd5e20f5dbd8b01317be1c86e0d7e66df585dc42ed6f"
+      },
+      "darwin-x64": {
+        "file": "mediamtx_v1.21.2_darwin_amd64.tar.gz",
+        "sha256": "87a00062b6a588aa1158f875504a3b56c80d62e2611dc450b83d0534e1b49198"
+      },
+      "darwin-arm64": {
+        "file": "mediamtx_v1.21.2_darwin_arm64.tar.gz",
+        "sha256": "7d0d0c5c11527cbd10bde1c3d728864eb0334a9b653566cd73c0259750cbf093"
+      }
+    }
+  }
+}

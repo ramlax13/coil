@@ -1,0 +1,8 @@
+# Line endings are LF in the repository and in every checkout, on every system.
+# Without this, Git for Windows (core.autocrlf=true, its default) checks files out with CRLF,
+# and `npm run format:check` then fails on every file: Prettier expects LF.
+* text=auto eol=lf
+
+# Images are binary: never convert line endings in them.
+*.png binary
+*.ico binary

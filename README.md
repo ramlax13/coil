@@ -1,0 +1,326 @@
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="Coil" height="56">
+  </picture>
+</h1>
+
+A video streaming toolbox. You describe a pipeline as blocks (inputs, picture and sound processing, encoders, outputs) and Coil keeps it
+running: one encode fanned out to many destinations, each destination isolated from the others, with automatic
+recovery when a source, a destination or a process fails.
+
+> **Status: alpha, run from source.** The runtime engine, the visual editor and the desktop app around them are
+> working and tested on Windows. An installer, a bundled ffmpeg and code signing are not done yet.
+> [docs/handoff.md](docs/handoff.md) says where the project stands, what has been proven and what has not;
+> [the design doc](docs/design/0001-runtime-architecture.md) says why it is built this way and
+> [what was built](docs/design/0001-runtime-architecture.md#14-implementation-status-2026-11-10).
+
+## How it works
+
+```
+                        ┌──────────────── local media hub (MediaMTX) ────────────────┐
+OBS ── RTMP/SRT ──────► │ src/obs ──► encode worker ──► stage/main ──► egress worker ─┼──► Twitch
+file ── source worker ► │ src/file                                 ├─► egress worker ─┼──► YouTube
+                        └──────────────────────────────────────────└─► egress worker ─┼──► disk
+                                                                                      ┘
+```
+
+- Every source publishes into a local hub once. Every consumer reads from the hub. Nothing else talks directly.
+- Each ffmpeg process does one job (pull a source, encode, or push one destination) and is supervised on its
+  own. A failure restarts that one process and nothing else.
+- You edit a document. The engine compiles it to a plan, diffs the plan against what is running, and restarts
+  only what changed. It can tell you what an edit will interrupt before you apply it.
+
+## Quick start
+
+Requirements: Node.js 22.12 or newer, and `ffmpeg` on your PATH (a full build is best: libx264, plus SRT, libx265, drawtext and zscale for the blocks that use them; anything
+missing is reported before a pipeline starts, never halfway through).
+
+```bash
+npm install
+```
+
+```bash
+npm run fetch-binaries
+```
+
+`fetch-binaries` downloads the pinned MediaMTX release and verifies its SHA-256 before unpacking it.
+
+Then open the desktop app:
+
+```bash
+npm run desktop
+```
+
+This builds the app and opens its window. (`npm run app` does the same without Electron: it starts the engine and
+opens the editor in your browser.) Add blocks from the left, connect
+them left to right, fill in their settings, and press **Start**, or **Preview** to look first (below). Each
+block shows whether it is live, its frame
+rate and bitrate, and why it is waiting or retrying if it is not. Select a block while the pipeline runs to
+**monitor** it: a live picture of the stream at that point, a true-peak meter for each audio channel, loudness in
+LUFS, and a graph of its bitrate over the last few minutes. While the pipeline runs you can keep editing: the
+bar under the toolbar says exactly what **Apply changes** will restart and what it will leave alone.
+
+**Look before you send.** **Preview** starts the inputs and encoders and holds every output: nothing is sent or
+recorded, and you can select any block to see its picture and sound levels, including what the crop, overlays
+and encoder settings will give a destination. A destination that is not filled in yet does not stand in
+the way. Start each output with the ▶ on its block when you are ready, or all of them with **Start all
+outputs**.
+
+**One block at a time.** While the pipeline runs, every encoder and output has its own ■ and ▶. Stopping
+one stops that block's process and nothing else: the other destinations stay connected and keep their uptime. A
+stopped encoder takes its own outputs off with it, and they return when it is started again.
+
+**Names.** Select a block and type over its title to give it a name of your own ("Twitch", "Studio camera").
+The name is used everywhere the block is mentioned, and renaming never restarts anything.
+
+In the desktop app, file and folder settings have a **Browse** button, and the stream keys you enter are kept
+across restarts, encrypted with a key your operating system holds (DPAPI on Windows, the keychain on macOS). The
+engine runs in a process of its own, so reloading or closing a stuck window never interrupts a stream; quitting the
+app does stop it, and asks first. In the browser, keys are held in memory until the engine stops. Either way they
+are never written into the pipeline file.
+
+The editor is served on `127.0.0.1` only and its address carries an access token, so other machines and other
+websites cannot reach it.
+
+To build a folder you can copy to another Windows machine (no installer yet; that machine still needs ffmpeg):
+
+```bash
+npm run package
+```
+
+The app is then in `apps/desktop/release/win-unpacked`.
+
+You can also run a pipeline file without the editor. Copy [examples/file-to-hls.json](examples/file-to-hls.json),
+point `path` at a video file and `dir` at an existing folder, and:
+
+```bash
+npm run engine -- run examples/file-to-hls.json
+```
+
+Press Ctrl+C to stop. Every process the engine started is stopped with it.
+
+## The engine CLI
+
+```
+npm run engine -- run <pipeline.json>         Start the pipeline and keep it running
+npm run engine -- plan <pipeline.json>        Show the ffmpeg commands it would run, starting nothing
+npm run engine -- preflight <pipeline.json>   Check the pipeline and this machine, starting nothing
+npm run engine -- blocks                      List the block types
+npm run engine -- serve [--open]              Run the editor's backend and serve the built editor
+```
+
+Useful `run` options:
+
+| Option             | What it does                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------- |
+| `--secrets <file>` | JSON file of secret values, e.g. `{ "twitch_key": "live_…" }`                         |
+| `--watch`          | Re-apply the pipeline file when it changes. Only the affected processes are restarted |
+| `--verbose`        | Print worker log lines (always redacted)                                              |
+| `--json`           | Emit engine events as JSON lines                                                      |
+| `--duration <sec>` | Stop after this long                                                                  |
+
+Stream keys never go in the pipeline file. A block refers to a secret by id (`{ "$secret": "twitch_key" }`) and
+the value comes from the secrets file or from an environment variable named `COIL_SECRET_<id>`. Secrets and
+internal credentials are masked in everything the engine logs or prints.
+
+## Blocks
+
+**Inputs** bring a stream in.
+
+| Type                | What it does                                                                             |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `input.rtmpListen`  | Receive a stream from OBS or another encoder over RTMP, with a stream key                |
+| `input.srtListen`   | Receive a stream from an encoder that calls in over SRT, with a stream key               |
+| `input.file`        | Play a video file as if it were live, optionally looping                                 |
+| `input.url`         | Pull from an IP camera (RTSP), an RTMP server, or an HLS / HTTP address                  |
+| `input.srtCaller`   | Call an SRT listener and pull its stream                                                 |
+| `input.udp`         | Receive MPEG-TS over UDP, unicast or multicast                                           |
+| `input.capture`     | A webcam, capture card or virtual camera on this computer, with an audio input (Windows) |
+| `input.screen`      | This computer's screen, an area of it, or one window (Windows)                           |
+| `input.testPattern` | Colour bars or a test card with a 1 kHz tone, on one audio track or several              |
+
+**Switching** chooses between sources.
+
+| Type              | What it does                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| `switch.failover` | Backup switch: pass the main source on, and move to a backup by itself when main is lost |
+
+**Picture and sound** blocks change what is in the stream. Chain as many as you like in front of an encoder: the
+whole chain runs inside that encoder's process, so the stream is decoded once and encoded once.
+
+| Type                   | What it does                                                               |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `filter.crop`          | Cut the picture to another shape, such as vertical 9:16                    |
+| `filter.rotate`        | Rotate by 90° or 180°, mirror or flip                                      |
+| `filter.deinterlace`   | Turn 1080i / 576i / 480i into whole frames, at frame or field rate         |
+| `filter.image`         | Overlay a logo, watermark or full-frame graphic                            |
+| `filter.text`          | Draw a line of text                                                        |
+| `filter.clock`         | Burn in the time of day                                                    |
+| `filter.color`         | Brightness, contrast, saturation, gamma                                    |
+| `filter.colorSpace`    | Convert BT.601, full-range or HDR (HDR10, HLG) video to BT.709 SDR         |
+| `filter.lut`           | Apply a 3D LUT (`.cube` and others)                                        |
+| `filter.audioLevel`    | Gain or mute                                                               |
+| `filter.loudness`      | Hold the sound at a loudness target (−14, −16, −23 or −24 LUFS)            |
+| `filter.audioDelay`    | Delay the sound for lip sync                                               |
+| `filter.audioChannels` | Mono mix, one side to both, swap, or pick a pair from a multi-channel feed |
+
+**The encoder** turns pictures and sound back into a stream.
+
+| Type             | What it does                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `process.encode` | Convert resolution, frame rate (including 23.976 / 29.97 / 59.94), codec (H.264 or H.265) and bitrate, on the CPU or a GPU (NVIDIA, Intel, AMD, Apple) |
+
+**Outputs** copy a stream somewhere. They never re-encode.
+
+| Type               | What it does                                                           |
+| ------------------ | ---------------------------------------------------------------------- |
+| `output.rtmp`      | Send to Twitch, YouTube, Kick or any RTMP(S) server                    |
+| `output.srt`       | Call an SRT listener and send it the stream                            |
+| `output.srtListen` | Let receivers call in over SRT and take the stream, any number at once |
+| `output.rtsp`      | Publish to an RTSP server                                              |
+| `output.udp`       | Send MPEG-TS over UDP to an address or a multicast group               |
+| `output.hls`       | Write a live HLS playlist and segments to a folder                     |
+| `output.record`    | Save the stream to disk as MKV, fragmented MP4 or TS                   |
+| `output.alarm`     | Watch a stream: alarm on a black or frozen picture, or no sound        |
+
+How they combine:
+
+- **Protocol conversion** needs no processing at all: connect an input straight to an output (SRT in, RTMP out)
+  and the stream is repackaged, not re-encoded. It costs almost no CPU, but the output disconnects when its source
+  does; the engine warns you about that.
+- **Anything that changes the picture or sound** needs an Encoder after it, because only an encoder can turn the
+  result back into a stream. The editor will not let you connect a picture or sound block straight to an output.
+- **An output connected to an encoder** keeps streaming a "be right back" slate when the source drops or the
+  encoder restarts. The Encoder's _Fallback text_ and _Fallback picture_ settings change what that slate shows:
+  your own line, or an image such as a "starting soon" card. With _Send the fallback before the source arrives_
+  turned on, outputs go live as soon as the pipeline starts and show that card until the source connects.
+- **A Stream alarm** connects to any stream the way an output does, and watches it instead of sending it. It
+  raises an alarm when the picture has been black or still, or the sound silent, for longer than you set, and
+  clears it when the fault is over. The block turns amber and says what is wrong; the app shows a notice.
+- **SRT for receivers** turns the direction round: decoders and players call in to this computer and are sent
+  the stream. It needs no process of its own, any number can connect with the one access key, and the block shows
+  the address to give them while the pipeline runs.
+- **An RTMP destination can have a backup server.** If the main server cannot be reached twice in a row the
+  output sends to the backup instead, with the same stream key, and says so on its block. The YouTube preset
+  fills in YouTube's backup address. (To send to both servers at once, which YouTube also supports, use two
+  outputs.)
+- **Several versions of one source** (1080p for one platform, vertical for another) are several encoders fed from
+  the same input, each with its own chain. Any block can feed any number of others, and each branch is its own
+  process: changing one does not restart the rest.
+
+### Backup sources
+
+A **Backup switch** takes two sources, _main_ and _backup_ (inputs or encoders), and passes one of them on.
+
+- It moves to the backup when the main source has been gone for the time you set (3 seconds by default), and back
+  when main has returned and stayed for a while (10 seconds), so one hiccup or a reconnecting encoder does not
+  make the stream jump back and forth. The block shows which source is on air and what it is waiting for.
+- Put an Encoder after it. A switch restarts that Encoder to read the other source, which viewers see as a second
+  or two of the fallback slate; every output after the Encoder stays connected. An output connected straight to a
+  switch reconnects to its destination on each switch instead, and the editor warns about that.
+- Its _Source_ setting can also hold it on main or on backup. That can be changed while the pipeline runs, which
+  makes it a manual switch between two sources.
+- With _Also switch on a bad picture or sound_ turned on, it treats the main source as lost while its picture is
+  black or frozen or its sound is silent, even though the sender is still connected. That costs one extra decode
+  of the main source.
+- Both sources must carry the same number of audio tracks. They may differ in everything else; the Encoder
+  evens that out.
+
+### Audio tracks
+
+A source with several audio tracks (languages, commentary, a clean feed) can have one picked out or several
+carried through.
+
+- **At an input**, _Audio tracks_ says which tracks to bring in and in what order. A number picks by position and
+  a language code by label: `2` takes the second track, `spa` the Spanish one, `eng, spa` carries two, `2, 1`
+  swaps the first two. An ingest block has _Audio tracks sent_ instead, since the sender decides.
+  **Detect tracks**, under the field, asks the file, address or stream what it holds and lists its tracks with
+  their language, codec and channels; click a track to bring it in or leave it out.
+- **An Encoder** encodes every track it is given, each with the same settings and the same sound blocks.
+- **At an output**, MPEG-TS (SRT, UDP), RTSP and recordings can send `all` tracks or a list such as `2, 1`, and
+  label them with languages (`eng, spa`). RTMP and HLS outputs take one track; _Audio track_ says which. So one
+  encoder can feed an English stream to one platform and a Spanish one to another.
+- **SRT and UDP outputs** can also set the identifiers a broadcast receiver goes by: service name, provider and
+  ID, and the PMT, video and audio PIDs.
+
+**Closed captions** embedded in the video (CEA-608/708) pass through outputs and through the Encoder, in H.264 and
+H.265, and _Detect tracks_ says when a source has them. An Encoder set to a lower frame rate than its source drops
+part of the caption data, so keep the rate or raise it. Subtitle tracks (DVB, teletext) are not carried.
+
+A pipeline is planned for an exact number of tracks, so a list is always explicit: there is no "all" at an input.
+If a source turns out not to have a track that was asked for, that input fails and says so.
+
+See [examples/](examples/) for complete pipelines.
+
+What is not built yet is listed in [docs/backlog.md](docs/backlog.md), with a suggested order.
+
+## Repository layout
+
+```
+packages/schema/     zod schemas: pipeline document, run plan, engine protocol
+packages/blocks/     block definitions: config schema, UI hints, and what each block runs
+packages/engine/     compiler, reconciler, supervisor, hub manager, host API, CLI
+apps/desktop/        the visual editor (React + React Flow) and the Electron shell around it
+tools/fetch-binaries pinned MediaMTX download with checksum verification
+tools/desktop-smoke  end-to-end test of the built desktop app
+tools/brand.mjs      draws the logo and icons (npm run brand)
+docs/handoff.md      where the project stands: start here when picking it up
+docs/brand.md        the name, logo, colours and voice
+docs/design/         architecture, milestones, and what was built (one dated section per feature)
+docs/backlog.md      what is not built
+examples/            complete pipelines
+spikes/m0-hub/       the experiments the architecture was validated with
+```
+
+## Development
+
+```bash
+npm run check
+```
+
+runs the typecheck, lint and unit tests (about 330 tests, no external programs needed).
+
+```bash
+npm run dev
+```
+
+starts the editor with hot reload at http://localhost:5173, with the engine's backend alongside it.
+
+```bash
+npm run test:integration
+```
+
+runs the integration and chaos suite: a real hub and real ffmpeg processes streaming to a stand-in platform,
+with encoders, outputs, the hub and destinations killed or frozen along the way. It needs `ffmpeg` and the
+fetched MediaMTX, and takes eight to nine minutes.
+
+```bash
+npm run test:desktop
+```
+
+builds the desktop app and drives the real window end to end: keys, a pipeline, a reload, quit. It needs a
+display, so CI does not run it.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a block, and [docs/handoff.md](docs/handoff.md) for the
+state of the project and how work on it is done.
+
+## Name and logo
+
+The logo, the icon and how to use them are in [docs/brand.md](docs/brand.md).
+
+## License
+
+Copyright (C) 2026 The Coil authors.
+
+Coil is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
+License, version 3 only (`AGPL-3.0-only`), as published by the Free Software Foundation. It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+In short: you may use, change and share Coil. If you share a changed version, or let other people use a changed
+version over a network (as a hosted service, for example), you must make its source available to them under the
+same licence.
+
+Coil runs ffmpeg and MediaMTX as separate programs and does not include them. MediaMTX (MIT) is downloaded by
+`npm run fetch-binaries`; ffmpeg comes from your PATH, under its own licence.

@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "obs-multistream",
+  "name": "OBS to Twitch and YouTube, with a local recording",
+  "nodes": [
+    {
+      "id": "obs",
+      "type": "input.rtmpListen",
+      "position": { "x": 0, "y": 100 },
+      "config": { "port": 1935, "exposure": "local", "streamKey": { "$secret": "ingest_key" } }
+    },
+    {
+      "id": "encoder",
+      "type": "process.encode",
+      "position": { "x": 300, "y": 100 },
+      "config": { "width": 1920, "height": 1080, "fps": 60, "videoBitrateKbps": 6000 }
+    },
+    {
+      "id": "twitch",
+      "type": "output.rtmp",
+      "position": { "x": 600, "y": 0 },
+      "config": { "url": "rtmp://live.twitch.tv/app", "streamKey": { "$secret": "twitch_key" } }
+    },
+    {
+      "id": "youtube",
+      "type": "output.rtmp",
+      "position": { "x": 600, "y": 100 },
+      "config": { "url": "rtmp://a.rtmp.youtube.com/live2", "streamKey": { "$secret": "youtube_key" } }
+    },
+    {
+      "id": "recording",
+      "type": "output.record",
+      "position": { "x": 600, "y": 200 },
+      "config": { "dir": "C:/videos/recordings" }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "obs", "target": "encoder" },
+    { "id": "e2", "source": "encoder", "target": "twitch" },
+    { "id": "e3", "source": "encoder", "target": "youtube" },
+    { "id": "e4", "source": "encoder", "target": "recording" }
+  ],
+  "settings": { "keepAliveOnSourceLoss": true }
+}

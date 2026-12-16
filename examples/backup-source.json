@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "backup-source",
+  "name": "Main encoder with a backup encoder",
+  "nodes": [
+    {
+      "id": "main",
+      "type": "input.rtmpListen",
+      "position": { "x": 0, "y": 0 },
+      "config": { "port": 1935, "exposure": "lan", "streamKey": { "$secret": "main_key" } }
+    },
+    {
+      "id": "spare",
+      "type": "input.rtmpListen",
+      "position": { "x": 0, "y": 170 },
+      "config": { "port": 1935, "exposure": "lan", "streamKey": { "$secret": "spare_key" } }
+    },
+    {
+      "id": "switch",
+      "type": "switch.failover",
+      "position": { "x": 340, "y": 80 },
+      "config": { "mode": "auto", "switchAfterSec": 3, "returnAfterSec": 10 }
+    },
+    {
+      "id": "enc",
+      "type": "process.encode",
+      "position": { "x": 680, "y": 80 },
+      "config": { "width": 1920, "height": 1080, "fps": 30, "videoBitrateKbps": 4500 }
+    },
+    {
+      "id": "twitch",
+      "type": "output.rtmp",
+      "position": { "x": 1020, "y": 80 },
+      "config": { "url": "rtmp://live.twitch.tv/app", "streamKey": { "$secret": "twitch_key" } }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "main", "target": "switch", "targetHandle": "main" },
+    { "id": "e2", "source": "spare", "target": "switch", "targetHandle": "backup" },
+    { "id": "e3", "source": "switch", "target": "enc" },
+    { "id": "e4", "source": "enc", "target": "twitch" }
+  ]
+}

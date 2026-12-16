@@ -1,0 +1,10 @@
+node_modules
+.binaries
+spikes
+out
+dist
+coverage
+package-lock.json
+docs/design/0001-runtime-architecture.md
+**/__snapshots__
+apps/desktop/dist

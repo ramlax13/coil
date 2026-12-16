@@ -1,0 +1,19 @@
+{
+  "name": "@coil/blocks",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ramlax13/coil.git",
+    "directory": "packages/blocks"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@coil/schema": "*",
+    "zod": "^4.1.0"
+  }
+}

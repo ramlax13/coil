@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "test-signal-with-graphics",
+  "name": "Test signal with graphics",
+  "nodes": [
+    {
+      "id": "bars",
+      "type": "input.testPattern",
+      "position": { "x": 0, "y": 0 },
+      "config": { "pattern": "bars", "width": 1280, "height": 720, "fps": 30, "tone": true }
+    },
+    {
+      "id": "title",
+      "type": "filter.text",
+      "position": { "x": 320, "y": 0 },
+      "config": { "text": "Coil line-up", "position": "bottom-left", "sizePercent": 6 }
+    },
+    {
+      "id": "clock",
+      "type": "filter.clock",
+      "position": { "x": 320, "y": 150 },
+      "config": { "format": "24h", "position": "top-right" }
+    },
+    {
+      "id": "loudness",
+      "type": "filter.loudness",
+      "position": { "x": 320, "y": 300 },
+      "config": { "target": -14 }
+    },
+    {
+      "id": "encoder",
+      "type": "process.encode",
+      "position": { "x": 640, "y": 0 },
+      "config": { "width": 1280, "height": 720, "fps": 30, "videoBitrateKbps": 3000 }
+    },
+    {
+      "id": "hls",
+      "type": "output.hls",
+      "position": { "x": 960, "y": 0 },
+      "config": { "dir": "C:/videos/hls-out" }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "bars", "target": "title" },
+    { "id": "e2", "source": "title", "target": "clock" },
+    { "id": "e3", "source": "clock", "target": "loudness" },
+    { "id": "e4", "source": "loudness", "target": "encoder" },
+    { "id": "e5", "source": "encoder", "target": "hls" }
+  ]
+}

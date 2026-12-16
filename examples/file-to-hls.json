@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "file-to-hls",
+  "name": "File to HLS",
+  "nodes": [
+    {
+      "id": "file",
+      "type": "input.file",
+      "position": { "x": 0, "y": 0 },
+      "config": { "path": "C:/videos/example.mp4", "loop": true }
+    },
+    {
+      "id": "encoder",
+      "type": "process.encode",
+      "position": { "x": 300, "y": 0 },
+      "config": { "width": 1280, "height": 720, "fps": 30, "videoBitrateKbps": 3000 }
+    },
+    {
+      "id": "hls",
+      "type": "output.hls",
+      "position": { "x": 600, "y": 0 },
+      "config": { "dir": "C:/videos/hls-out" }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "file", "target": "encoder" },
+    { "id": "e2", "source": "encoder", "target": "hls" }
+  ]
+}
