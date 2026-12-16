@@ -155,6 +155,9 @@ These come from measured failures (design §13). Do not "simplify" them away.
 - **Screen capture uses gdigrab.** ffmpeg's Desktop Duplication grabber (`ddagrab`) costs less CPU but returned
   no pictures at all in the session this was built in, hanging the process.
 - **UDP inputs use `fifo_size=0`.** ffmpeg's UDP receive thread delivered nothing on Windows with ffmpeg 8.0.
+- **The engine starts the real ffmpeg, never a launcher.** Chocolatey puts a launcher on PATH that runs the real
+  program as a child; killing it leaves ffmpeg streaming, and its crash is never noticed. `followLauncher` in
+  `packages/engine/src/binaries.ts` finds the program behind it. Any other way of locating a binary needs the same.
 - **A GPU encoder is proven before start** (`probeHardwareEncoder`): being compiled into ffmpeg says nothing
   about the GPU or driver. Blocks state what they need of ffmpeg in `needs`; preflight checks it.
 - **A preview monitor is not a worker.** It is outside the plan, the diff and the snapshot, exists only while
