@@ -71,6 +71,15 @@ describe('closed captions, end to end', () => {
     expect(found.ok && found.source.video).toMatchObject({ codec: 'h264', closedCaptions: true })
   })
 
+  it('reads CC1 when a 60 fps recording starts with field-two padding', async () => {
+    const dir = join(tmp.dir, 'second-field-first')
+    mkdirSync(dir)
+    const source = await makeCaptionedClip(FFMPEG, dir, 9, 60)
+    const lines = await captionLinesOf(FFMPEG, source)
+    expectInStep(lines, 'field-two start')
+    expect(numbers(lines).slice(0, 7)).toEqual([0, 1, 2, 3, 4, 5, 6])
+  })
+
   it('carries them through a restream and through encoders', async () => {
     const logo = join(tmp.dir, 'logo.png')
     execFileSync(FFMPEG, [

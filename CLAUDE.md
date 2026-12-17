@@ -267,6 +267,8 @@ Run a single integration file with `npx vitest run --project integration package
 - Refused localhost connections take about 2 seconds to fail on Windows. Tests wait on state, not on the clock.
 - Windows refuses to replace a file another program holds open, and can refuse an open while one is being replaced.
   ffmpeg rewrites an HLS playlist that way, so a test never reads the live one: use `copyOfHls`.
+- The CC1 test signal writes field one. At 60 fps a recording can start with field-two padding. Select
+  `-data_field first` when decoding this fixture or ffmpeg can follow the empty field for the entire run.
 - After an interrupted test run, check for strays: `tasklist | grep -i -E "ffmpeg|mediamtx"`.
 
 ## Testing expectations
