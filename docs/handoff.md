@@ -13,7 +13,9 @@ work has been done so far. Keep it current: when one of these facts changes, cha
   sending and per-block start and stop, and an Electron
   desktop app that runs from source or as an unpacked folder.
 - **Windows contribution** now includes flow-based switching, an optional standby quality check,
-  receiver tests, a repeatable soak harness and an operator activity view. Start with
+  receiver tests, a repeatable soak harness and an operator activity view. The editor requires Apply
+  after changes to a held destination. Engine commands from the editor carry a plan ID (design §14.20).
+  Start with
   [the rehearsal guide](windows-contribution.md).
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
@@ -44,14 +46,14 @@ Every command is listed under _Run things_ in [CLAUDE.md](../CLAUDE.md).
 
 ## What is verified, and how
 
-| Check                           | Command                                       | Coverage                                                                                                                                   |
-| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| TypeScript, lint and unit tests | `npm run check`                               | 400 tests in 40 files on Windows, including worker clocks, secret handling, readiness and report privacy                                   |
-| Integration and fault injection | `npm run test:integration`                    | Real FFmpeg and MediaMTX on loopback. Covers source, worker, hub and destination failure. Set `COIL_SKIP_SCREEN=1` to omit screen capture. |
-| Live cut                        | `npm run demo:contribution`                   | Real SRT or UDP main, RTMP standby, three independent program decoders, tones and transport timing                                         |
-| Endurance                       | `npm run test:soak`                           | Twelve-hour default with a unique NDJSON report. Require a passing final record.                                                           |
-| Desktop                         | `npm run test:desktop`                        | Sandboxing, encrypted keys, live pipeline, Activity, cancelling Stop, reload, shutdown and relaunch in an isolated user profile            |
-| CI                              | [GitHub Actions](../.github/workflows/ci.yml) | Check the run for the exact proposed commit on Windows and Linux. A green CI run does not exercise Electron or the long run.               |
+| Check                           | Command                                       | Coverage                                                                                                                                          |
+| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript, lint and unit tests | `npm run check`                               | Includes worker clocks, secret handling, readiness, report privacy, stale commands and switch routes                                              |
+| Integration and fault injection | `npm run test:integration`                    | Real FFmpeg and MediaMTX on loopback. Covers source, worker, hub and destination failure. Set `COIL_SKIP_SCREEN=1` to omit screen capture.        |
+| Live cut                        | `npm run demo:contribution`                   | Real SRT or UDP main, RTMP standby, three independent program decoders, tones and transport timing                                                |
+| Endurance                       | `npm run test:soak`                           | Twelve-hour default with a unique NDJSON report. Require a passing final record.                                                                  |
+| Desktop                         | `npm run test:desktop`                        | Sandboxing, encrypted keys, exported diagnostics, cancelled Stop, reload, relaunch, guarded Preview edits and HLS delivery in an isolated profile |
+| CI                              | [GitHub Actions](../.github/workflows/ci.yml) | Check the run for the exact proposed commit on Windows and Linux. A green CI run does not exercise Electron or the long run.                      |
 
 Windows focused failover, alarm and caption suites passed with FFmpeg 8.0 full and 9.1 essentials,
 MediaMTX v1.21.2 and Node.js 26.13.1. See [design §14.19](design/0001-runtime-architecture.md#1419-windows-contribution-and-failover-2026-12-17)

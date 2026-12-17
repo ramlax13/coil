@@ -4,7 +4,8 @@ import { memo } from 'react'
 import { getBlock } from '@coil/blocks'
 import { canSwitch, cleanLabel } from '../model/doc'
 import type { FlowNode } from '../model/doc'
-import { lookOf, statsLine } from '../model/health'
+import { nodeLook, statsLine } from '../model/health'
+import { appliedCanvas } from '../model/routing'
 import { CATEGORY_LOOK, summarize } from '../model/summary'
 import { useStore } from '../store'
 
@@ -12,7 +13,7 @@ import { useStore } from '../store'
 function BlockNodeView({ id, data, selected }: NodeProps<FlowNode>) {
   const block = getBlock(data.blockType)
   const health = useStore((s) => s.snapshot?.nodes[id])
-  const running = useStore((s) => (s.snapshot?.status ?? 'idle') !== 'idle')
+  const running = useStore(appliedCanvas)
   const busy = useStore((s) => s.busy !== null)
   const setRunning = useStore((s) => s.setRunning)
   const errorCount = useStore(
@@ -30,7 +31,7 @@ function BlockNodeView({ id, data, selected }: NodeProps<FlowNode>) {
     )
   }
   const look = CATEGORY_LOOK[block.category]
-  const state = lookOf(running ? health?.state : undefined, running ? health?.off : undefined)
+  const state = nodeLook(running ? health : undefined)
   const stats = statsLine(health?.stats)
   const label = cleanLabel(data.label)
   const name = label ?? block.ui.label
@@ -105,7 +106,13 @@ function BlockNodeView({ id, data, selected }: NodeProps<FlowNode>) {
                   : 'border-slate-600 bg-slate-800 text-slate-300 hover:border-red-500 hover:text-red-300'
               }`}
               aria-label={off ? `Start ${name}` : `Stop ${name}`}
-              title={off ? `Start ${name}` : `Stop ${name}. Nothing else is interrupted`}
+              title={
+                off
+                  ? `Start ${name}`
+                  : block.category === 'process'
+                    ? `Stop ${name}. This can interrupt downstream outputs.`
+                    : `Stop ${name}`
+              }
               disabled={busy}
               onClick={(e) => {
                 e.stopPropagation()

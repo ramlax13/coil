@@ -19,6 +19,8 @@ import { EngineEventSchema, EngineSnapshotSchema, LogLineSchema } from './protoc
 
 /** A pipeline document as the UI sends it. Validated fully by the engine; here it only has to be an object. */
 const RawDoc = z.record(z.string(), z.unknown())
+// The client can require that the reviewed pipeline still be applied when a command executes.
+const expectedPlanId = z.string().min(1).max(64).optional()
 
 export const AppStateSchema = z.object({
   snapshot: EngineSnapshotSchema,
@@ -32,6 +34,7 @@ export const AppStateSchema = z.object({
 export type AppState = z.infer<typeof AppStateSchema>
 
 export const PlanReplySchema = z.object({
+  planId: z.string().optional(),
   plan: RunPlanSchema,
   diagnostics: z.array(DiagnosticSchema),
   diff: PlanDiffSchema.optional(),
@@ -73,7 +76,7 @@ export const HostMethods = {
    * until it is started with `engine.setRunning`.
    */
   'engine.apply': {
-    params: z.object({ doc: RawDoc, outputs: z.enum(['run', 'hold']).optional() }),
+    params: z.object({ doc: RawDoc, outputs: z.enum(['run', 'hold']).optional(), expectedPlanId }),
     result: ApplyReplySchema
   },
   /**
@@ -83,6 +86,7 @@ export const HostMethods = {
    */
   'engine.setRunning': {
     params: z.object({
+      expectedPlanId,
       on: z.array(NodeIdSchema).max(200).default([]),
       off: z.array(NodeIdSchema).max(200).default([]),
       allOutputs: z.boolean().default(false)
@@ -91,11 +95,14 @@ export const HostMethods = {
   },
   /** Tell the running engine what the blocks are called now, for its messages. Restarts nothing. */
   'engine.rename': {
-    params: z.object({ names: z.record(NodeIdSchema, z.string().max(60)) }),
+    params: z.object({ names: z.record(NodeIdSchema, z.string().max(60)), expectedPlanId }),
     result: z.null()
   },
-  'engine.stop': { params: z.object({}), result: z.null() },
-  'engine.restartWorker': { params: z.object({ id: z.string().max(100) }), result: z.boolean() },
+  'engine.stop': { params: z.object({ expectedPlanId }), result: z.null() },
+  'engine.restartWorker': {
+    params: z.object({ id: z.string().max(100), expectedPlanId }),
+    result: z.boolean()
+  },
   'engine.logTail': {
     params: z.object({ workerId: z.string().max(100), count: z.number().int().min(1).max(500).default(100) }),
     result: z.array(LogLineSchema)

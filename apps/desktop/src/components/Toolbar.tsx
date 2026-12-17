@@ -5,6 +5,7 @@ import { hasErrors } from '@coil/schema'
 import { getBlock } from '@coil/blocks'
 import { emptyDoc, fromDoc, toDoc } from '../model/doc'
 import { hasChanges, heldOutputs } from '../model/health'
+import { appliedCanvas, reviewedPlan } from '../model/routing'
 import { useStore } from '../store'
 
 const BUTTON =
@@ -26,6 +27,9 @@ export function Toolbar() {
   const setMeta = useStore((s) => s.setMeta)
   const status = useStore((s) => s.snapshot?.status ?? 'idle')
   const connected = useStore((s) => s.connected)
+  const applied = useStore(appliedCanvas)
+  const reviewed = useStore(reviewedPlan)
+  const planId = useStore((s) => s.snapshot?.planId)
   const plan = useStore((s) => s.plan)
   const busy = useStore((s) => s.busy)
   const apply = useStore((s) => s.apply)
@@ -46,11 +50,12 @@ export function Toolbar() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [confirmingNew, setConfirmingNew] = useState(false)
 
-  const blocked = !plan || hasErrors(plan.diagnostics)
+  const blocked = !reviewed || !plan || hasErrors(plan.diagnostics)
   const pending = status === 'running' && hasChanges(plan?.diff)
   const runningLabel = useStore((s) => headline(s.snapshot))
   const activeCount = useStore((s) => s.snapshot?.outputs?.filter(isActive).length ?? 0)
   const confirmStop = useRef<HTMLDialogElement>(null)
+  const [stoppingPlan, setStoppingPlan] = useState<string>()
   const look =
     status === 'running' && runningLabel !== 'Running'
       ? {
@@ -152,7 +157,7 @@ export function Toolbar() {
             <button
               type="button"
               className={BUTTON}
-              disabled={!connected || !plan?.canPreview || busy !== null}
+              disabled={!reviewed || !plan?.canPreview || busy !== null}
               title={
                 plan?.canPreview
                   ? 'Run the inputs and encoders so every block can be looked at. No output sends anything until you start it'
@@ -178,8 +183,8 @@ export function Toolbar() {
               <button
                 type="button"
                 className={PRIMARY}
-                disabled={!connected || busy !== null}
-                title="Start every output that is not running"
+                disabled={!applied || busy !== null}
+                title={applied ? 'Start every held output' : 'Apply or undo changes before starting outputs'}
                 onClick={() => void setRunning({ allOutputs: true })}
               >
                 {held === 1 ? 'Start the output' : `Start all ${held} outputs`}
@@ -198,8 +203,13 @@ export function Toolbar() {
             <button
               type="button"
               className={DANGER}
-              disabled={!connected || busy !== null || status === 'stopping'}
-              onClick={() => (activeCount > 0 ? confirmStop.current?.showModal() : void stop())}
+              disabled={!connected || !planId || busy !== null || status !== 'running'}
+              onClick={() => {
+                if (!planId) return
+                if (activeCount === 0) return void stop(planId)
+                setStoppingPlan(planId)
+                confirmStop.current?.showModal()
+              }}
             >
               Stop
             </button>
@@ -218,6 +228,11 @@ export function Toolbar() {
           All streams and recordings will end. This affects the running pipeline, including outputs removed
           from the canvas since the last Apply.
         </p>
+        {stoppingPlan && stoppingPlan !== planId && (
+          <p role="alert" className="mb-3 text-sm text-amber-300">
+            The pipeline changed. Close this dialog and check the active outputs again.
+          </p>
+        )}
         <div className="flex justify-end gap-3">
           <button className={BUTTON} type="button" onClick={() => confirmStop.current?.close()}>
             Keep running
@@ -225,10 +240,12 @@ export function Toolbar() {
           <button
             className={DANGER}
             type="button"
-            disabled={!connected || busy !== null || status !== 'running'}
+            disabled={
+              !connected || busy !== null || status !== 'running' || !stoppingPlan || stoppingPlan !== planId
+            }
             onClick={() => {
               confirmStop.current?.close()
-              void stop()
+              if (stoppingPlan) void stop(stoppingPlan)
             }}
           >
             Stop all

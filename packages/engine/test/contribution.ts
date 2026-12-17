@@ -8,6 +8,7 @@ import { monitorPictures } from './picture'
 import { ProgramTiming } from './timing'
 import { Engine, ingestAddress } from '../src/index'
 import { freeTcpPort, freeUdpPort } from '../src/hub/ports'
+import { ProgressParser } from '../src/supervisor/progress'
 import { allRunning, audioTracksOf, binaries, Platform, programOf, sleep, tempDir, waitFor } from './harness'
 
 /** A loopback transport-stream receiver. Inspect all packets and retain only short requested clips. */
@@ -94,6 +95,8 @@ function sendFeed(signal: Signal, url: string, profile: Profile) {
       '-nostdin',
       '-loglevel',
       'error',
+      '-progress',
+      'pipe:1',
       '-re',
       '-f',
       'lavfi',
@@ -127,14 +130,29 @@ function sendFeed(signal: Signal, url: string, profile: Profile) {
       useTs ? 'mpegts' : 'flv',
       url
     ],
-    { windowsHide: true, stdio: 'ignore' }
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
   )
+  // Independent source clocks help distinguish an encoder stall from a downstream failure.
+  let advanced = performance.now()
+  let outTimeMs = 0
+  const progress = new ProgressParser(({ outTimeUs }) => {
+    if (outTimeUs === null || outTimeUs / 1000 <= outTimeMs) return
+    advanced = performance.now()
+    outTimeMs = outTimeUs / 1000
+  })
+  proc.stdout.on('data', (data: Buffer) => progress.push(data))
   const exited = new Promise<void>((resolve) => {
     proc.once('error', () => resolve())
     proc.once('close', () => resolve())
   })
   return {
     pid: proc.pid,
+    clock: () => ({
+      outTimeMs: Math.round(outTimeMs),
+      ageMs: Math.round(performance.now() - advanced),
+      exit: proc.exitCode,
+      stopped: proc.signalCode !== null
+    }),
     stop: async () => {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
       await exited
@@ -350,6 +368,7 @@ export async function contribution(
       verify,
       stateDir: join(tmp.dir, 'state'),
       publishers: () => [main?.pid, backup?.pid],
+      sourceClocks: () => ({ main: main?.clock(), backup: backup?.clock() }),
       dropMain: () => main!.stop(),
       dropBackup: () => backup!.stop(),
       startMain

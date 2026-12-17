@@ -77,11 +77,15 @@ bar under the toolbar says exactly what **Apply changes** will restart and what 
 recorded, and you can select any block to see its picture and sound levels, including what the crop, overlays
 and encoder settings will give a destination. A destination that is not filled in yet does not stand in
 the way. Start each output with the ▶ on its block when you are ready, or all of them with **Start all
-outputs**.
+outputs**. If you change a held destination, review **Apply changes** first. The destination stays held
+after Apply. Check it again before pressing Start.
 
-**One block at a time.** While the pipeline runs, every encoder and output has its own ■ and ▶. Stopping
-one stops that block's process and nothing else: the other destinations stay connected and keep their uptime. A
-stopped encoder takes its own outputs off with it, and they return when it is started again.
+**One block at a time.** Each encoder and output has its own ■ and ▶ on the applied canvas. Stopping
+one output leaves the others running. Stopping an encoder can take its outputs off air or cause a
+switch to backup. Dependent outputs can restart when the encoder starts again. While the canvas has
+unapplied changes, the Program strip and global Stop still follow the running pipeline. Apply or undo
+the edits before using individual controls. Only the selected, available switch input animates.
+Amber and **On backup** identify the standby route.
 
 **Names.** Select a block and type over its title to give it a name of your own ("Twitch", "Studio camera").
 Renaming a block keeps its processes running.

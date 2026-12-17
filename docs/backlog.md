@@ -11,7 +11,8 @@ design section that describes it.
 ## Suggested order
 
 The current launch priority is Windows contribution and failover over SRT, RTMP and UDP.
-These follow-ups remain after the local reliability work in design §14.19.
+The local transport lab, held destination checks and controls tied to the applied pipeline are built
+(design §14.19 and §14.20). The following checks remain.
 
 | Priority | Work                                                                                                        | Evidence needed                                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

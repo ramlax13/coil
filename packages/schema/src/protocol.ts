@@ -155,6 +155,8 @@ export type Incident = z.infer<typeof IncidentSchema>
 export const EngineSnapshotSchema = z.object({
   /** Increases on every change; lets a client discard stale updates. */
   revision: z.number(),
+  /** Changes on Apply, an operator hold/release or Stop. Telemetry and failover leave it alone. */
+  planId: z.string().optional(),
   status: EngineStatusSchema,
   docId: z.string().optional(),
   /** True while outputs are held: none starts until it is started by itself, or all are released. */

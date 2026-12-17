@@ -197,6 +197,8 @@ export const PlanDiffSchema = z.object({
    * process by itself; the engine then acts on the new rule, which may move it to its other source.
    */
   switches: z.array(z.string()).optional(),
+  /** A different document can reuse all the same worker IDs and settings. */
+  documentChanged: z.boolean().optional(),
   /** Blocks with a changed setting that restarts and reconfigures nothing, but still has to be applied. */
   settings: z.array(z.string()).optional()
 })

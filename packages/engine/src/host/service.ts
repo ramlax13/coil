@@ -135,12 +135,14 @@ export class HostService {
     },
 
     'engine.plan': async ({ doc }) => {
+      const planId = this.opts.engine.planId
       const secrets = this.opts.secrets.all()
       // Include the pre-start checks (missing file, missing key, port in use), so the editor can show
       // what would block Start before the user presses it.
       const diagnostics = await this.opts.engine.preflight(doc, secrets)
       const result = this.opts.engine.plan(doc, secrets)
       return {
+        planId,
         plan: result.plan,
         diagnostics,
         // Asked a second time only when Start is blocked: would it start with the outputs held?
@@ -151,22 +153,25 @@ export class HostService {
       }
     },
 
-    'engine.apply': ({ doc, outputs }) =>
-      this.opts.engine.apply(doc, this.opts.secrets.all(), outputs ? { outputs } : {}),
+    'engine.apply': ({ doc, outputs, expectedPlanId }) =>
+      this.opts.engine.apply(doc, this.opts.secrets.all(), {
+        ...(outputs ? { outputs } : {}),
+        ...(expectedPlanId ? { expectedPlanId } : {})
+      }),
 
     'engine.setRunning': (change) => this.opts.engine.setRunning(change, this.opts.secrets.all()),
 
-    'engine.rename': ({ names }) => {
-      this.opts.engine.rename(names)
+    'engine.rename': ({ names, expectedPlanId }) => {
+      this.opts.engine.rename(names, expectedPlanId)
       return null
     },
 
-    'engine.stop': async () => {
-      await this.opts.engine.stop()
+    'engine.stop': async ({ expectedPlanId }) => {
+      await this.opts.engine.stop(expectedPlanId)
       return null
     },
 
-    'engine.restartWorker': ({ id }) => this.opts.engine.restartWorker(id),
+    'engine.restartWorker': ({ id, expectedPlanId }) => this.opts.engine.restartWorker(id, expectedPlanId),
 
     'engine.logTail': ({ workerId, count }) => this.opts.engine.logTail(workerId, count),
 

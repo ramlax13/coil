@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { appendFile, readdir, stat } from 'node:fs/promises'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { join } from 'node:path'
-import { release } from 'node:os'
+import { freemem, release } from 'node:os'
 import { parseArgs, promisify } from 'node:util'
 import { contribution, labProfile, MAIN, PROFILES } from './contribution'
 import { ffprobeBeside } from '../src/probe'
@@ -39,7 +39,7 @@ const record = (event: string, data: object = {}) => {
       reportFailed = true
       stopped.abort()
     })
-  if (event !== 'sample') console.log(line)
+  if (event !== 'sample' && event !== 'fault') console.log(line)
 }
 
 type Link = Awaited<ReturnType<typeof contribution>>
@@ -110,10 +110,14 @@ process.once('SIGTERM', () => stopped.abort())
 
 async function measure(link: Link, ids: Record<string, number>) {
   const problems = new Set<string>()
+  const recent: ReturnType<typeof observation>[] = []
   const fail = (reason: string) => {
     if (problems.has(reason)) return
     problems.add(reason)
-    record('violation', { reason })
+    record('violation', { reason, elapsedMs: elapsed() })
+    // An encoder being restarted will disappear from the process table. Record evidence before
+    // trying to query its old PID. No free-form messages, addresses, command lines or keys.
+    if (problems.size === 1) record('fault', { recent, current: observation(), ...metrics() })
   }
   const { engine, udp } = link
   const start = performance.now()
@@ -140,17 +144,35 @@ async function measure(link: Link, ids: Record<string, number>) {
   }))
   const last = { rtmp: 0, srt: 0, udp: 0 }
   const stalls = { ...last }
+  function observation() {
+    const { nodes, workers } = engine.getSnapshot()
+    return {
+      elapsedMs: elapsed(),
+      freeBytes: freemem(),
+      eventLoopDelayMs: Math.round(scheduling.max / 1e6),
+      sources: link.sourceClocks(),
+      mainKbps: nodes.main?.stats?.bitrateKbps,
+      backupKbps: nodes.backup?.stats?.bitrateKbps,
+      selected: nodes.take?.selection?.active,
+      udpBytes: udp.bytes,
+      workers: workers.map((w) => ({
+        id: w.id,
+        state: w.state,
+        ageMs: w.stats?.progressAgeMs,
+        driftMs: w.stats?.driftMs,
+        lastExit: w.lastExit?.reason
+      }))
+    }
+  }
   let active = true
   let checks = 0
-  const unsubscribe = engine.on((event) => {
-    if (event.type === 'alert' && event.severity !== 'info')
-      fail(`engine ${event.severity} on ${event.workerId ?? event.nodeIds?.join(',') ?? 'pipeline'}`)
-  })
   async function watch() {
     let checked = 0
     while (active && !stopped.signal.aborted) {
       const bytes = await link.bytes()
       const snapshot = engine.getSnapshot()
+      recent.push(observation())
+      if (recent.length > 8) recent.shift()
       const now = elapsed()
       const interval = now - checked
       peak.eventLoopDelayMs = Math.max(peak.eventLoopDelayMs, Math.round(scheduling.max / 1e6))
@@ -255,7 +277,14 @@ async function measure(link: Link, ids: Record<string, number>) {
     }
   })
   async function sample() {
-    const resources = await usage(Object.values(ids))
+    const resources = await usage(Object.values(ids)).catch(() => {
+      const gone = Object.entries(ids)
+        .filter(([, pid]) => !isAlive(pid))
+        .map(([name]) => name)
+      fail(gone.length ? 'process exited: ' + gone.join(', ') : 'resource sample failed')
+      return null
+    })
+    if (!resources) return
     if (!baseline && elapsed() >= warmupSeconds * 1000) baseline = resources
     const usageByName: Record<string, Usage> = {}
     for (const [label, pid] of Object.entries(ids)) {
@@ -283,6 +312,7 @@ async function measure(link: Link, ids: Record<string, number>) {
     const { workers } = engine.getSnapshot()
     record('sample', {
       ...metrics(),
+      sources: link.sourceClocks(),
       usageByName,
       logs,
       workers: workers.map((w) => ({ id: w.id, state: w.state, restarts: w.restarts, stats: w.stats }))
@@ -294,10 +324,14 @@ async function measure(link: Link, ids: Record<string, number>) {
     record('decoded', { elapsedMs: elapsed(), result })
   }
 
+  const unsubscribe = engine.on((event) => {
+    if (event.type === 'alert' && event.severity !== 'info')
+      fail(`engine ${event.severity} on ${event.workerId ?? event.nodeIds?.join(',') ?? 'pipeline'}`)
+  })
   const monitoring = watch().catch(() => fail('watchdog failed'))
   try {
     await sample()
-    await verify()
+    if (!problems.size) await verify()
     let nextVerification = 3600_000
     const period = Math.min(60_000, Math.max(2_000, 1000 * warmupSeconds))
     let nextSample = period
@@ -315,6 +349,8 @@ async function measure(link: Link, ids: Record<string, number>) {
     if (stopped.signal.aborted) fail('interrupted')
     if (!problems.size) await verify()
     await sample()
+  } catch {
+    fail('evidence collection failed')
   } finally {
     active = false
     scheduling.disable()

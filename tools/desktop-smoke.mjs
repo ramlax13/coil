@@ -7,7 +7,7 @@
 //   npm run build:desktop && node tools/desktop-smoke.mjs [--keep] [--screenshot <file.png>]
 //   node tools/desktop-smoke.mjs --exe <packaged app>     to check a packaged build instead
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -122,6 +122,8 @@ function check(condition, what) {
 const workDir = mkdtempSync(join(tmpdir(), 'coil-desktop-smoke-'))
 const hlsDir = join(workDir, 'hls')
 mkdirSync(hlsDir)
+const downloads = join(workDir, 'reports')
+mkdirSync(downloads)
 const doc = {
   schemaVersion: 1,
   id: 'desktop-smoke',
@@ -248,11 +250,27 @@ try {
     const shot = await app.send('Page.captureScreenshot', { format: 'png' })
     writeFileSync(screenshotFile + '.activity.png', Buffer.from(shot.data, 'base64'))
   }
+  await app.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads })
+  await click('Save diagnostics')
+  const report = await waitFor('downloaded diagnostics', () => {
+    const path = readdirSync(downloads).find((name) => /^coil-diagnostics-.*\.json$/.test(name))
+    return path && JSON.parse(readFileSync(join(downloads, path), 'utf8'))
+  })
   check(
-    await app.evaluate(
-      `[...document.querySelectorAll('dialog[open] button')].some(b=>b.textContent.includes('Save diagnostics'))`
-    ),
-    'diagnostics are available in Activity'
+    report.format === 'coil-diagnostics-v1' &&
+      report.connected &&
+      report.outputs.length === 1 &&
+      report.outputs[0].state === 'running' &&
+      report.workers.length === 4 &&
+      ![
+        SECRET,
+        'smoke_key',
+        'Desktop smoke test',
+        'desktop-smoke',
+        'playlist.m3u8',
+        state.snapshot.planId
+      ].some((marker) => JSON.stringify(report).includes(marker)),
+    'the Activity download contains live measurements and omits keys, names, plan IDs and paths'
   )
   await click('Close')
   await click('Stop')
@@ -282,6 +300,46 @@ try {
   check(state.secretIds.includes('smoke_key'), 'the key survived the restart')
   check(state.doc?.id === 'desktop-smoke', 'the pipeline survived the restart')
   check(state.snapshot.status === 'idle', 'nothing starts by itself on launch')
+
+  // Edit a held destination. An unapplied edit must never release the old destination.
+  const changedDir = join(workDir, 'updated')
+  mkdirSync(changedDir)
+  const enabled = (name) =>
+    app.evaluate(
+      `[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(name)} && !b.disabled && b.getClientRects().length)`
+    )
+  await waitFor('Preview enabled', () => enabled('Preview'))
+  await click('Preview')
+  await waitFor('preview ready', () => enabled('Start the output'))
+  await app.evaluate(`document.querySelector('.react-flow__node[data-id="hls"]').click()`)
+  await waitFor('HLS folder field', () =>
+    app.evaluate(
+      `[...document.querySelectorAll('aside input')].some(el=>el.value===${JSON.stringify(hlsDir)})`
+    )
+  )
+  await app.evaluate(`(() => {
+    const input = [...document.querySelectorAll('aside input')].find(el=>el.value===${JSON.stringify(hlsDir)})
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input,${JSON.stringify(changedDir)})
+    input.dispatchEvent(new Event('input', {bubbles:true}))
+  })()`)
+  await waitFor('held edit to require Apply', () => enabled('Apply changes'))
+  check(
+    !(await enabled('Start the output')) &&
+      !(await app.evaluate(`!!document.querySelector('button[aria-label="Start HLS to folder"]')`)),
+    'a pending destination cannot start from the toolbar or block'
+  )
+  await click('Apply changes')
+  await waitFor('applied destination to be ready', () => enabled('Start the output'))
+  check(!existsSync(join(changedDir, 'playlist.m3u8')), 'Apply kept the edited destination held')
+  await click('Start the output')
+  await waitFor('HLS at the edited destination', () => existsSync(join(changedDir, 'playlist.m3u8')))
+  check(true, 'explicit Start wrote the edited destination')
+  await click('Stop')
+  await click('Stop all')
+  await waitFor(
+    'Preview pipeline stopped',
+    async () => (await app.rpc('state.get')).snapshot.status === 'idle'
+  )
   app.evaluate('window.close()').catch(() => {})
   const second = await Promise.race([app.exit, sleep(30_000).then(() => 'timeout')])
   check(second === 0, `the second run quit cleanly (exit ${second})`)

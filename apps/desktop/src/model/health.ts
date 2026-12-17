@@ -27,6 +27,17 @@ const OFF: HealthLook = { label: 'Off', dot: 'bg-slate-600', text: 'text-slate-4
 export const lookOf = (state: NodeHealth['state'] | undefined, off?: NodeHealth['off']): HealthLook =>
   off ? OFF : LOOKS[state ?? 'idle']
 
+/** A switch doing its job on backup is distinct from a worker falling behind real time. */
+export function nodeLook(health?: NodeHealth): HealthLook {
+  const look = lookOf(health?.state, health?.off)
+  return health?.state === 'degraded' &&
+    !health.off &&
+    health.selection?.active === 'backup' &&
+    health.selection.backupReady
+    ? { ...look, label: 'On backup' }
+    : look
+}
+
 /** Ids of the outputs that are waiting to be started, in a pipeline that is running. */
 export function heldOutputs(
   snapshot: EngineSnapshot | null,
@@ -69,7 +80,8 @@ export function duration(ms: number): string {
 /** Does applying this diff change anything that is running? */
 export const hasChanges = (diff: PlanDiff | undefined): boolean =>
   !!diff &&
-  (diff.start.length > 0 ||
+  (diff.documentChanged === true ||
+    diff.start.length > 0 ||
     diff.stop.length > 0 ||
     diff.restart.length > 0 ||
     diff.hub.addPaths.length > 0 ||
@@ -96,11 +108,11 @@ export const HISTORY_SAMPLES = 300
  */
 export function appendHistory(history: History, snapshot: EngineSnapshot, at: number): History {
   if (snapshot.status === 'idle') return Object.keys(history).length === 0 ? history : {}
-  const next: History = {}
+  const next = Object.create(null) as History
   for (const [nodeId, health] of Object.entries(snapshot.nodes)) {
     const flowing = health.state === 'running' || health.state === 'degraded'
     const kbps = flowing ? (health.stats?.bitrateKbps ?? 0) : 0
-    const previous = history[nodeId] ?? []
+    const previous = Object.hasOwn(history, nodeId) ? history[nodeId]! : []
     // Blocks that never report a bitrate (some outputs) get no graph rather than a flat line at zero.
     if (previous.length === 0 && kbps === 0) continue
     const last = previous[previous.length - 1]

@@ -4,6 +4,7 @@ import { callOf } from '../model/doc'
 import { hasChanges, heldOutputs } from '../model/health'
 import { useStore } from '../store'
 import { isActive } from '../model/operations'
+import { appliedCanvas } from '../model/routing'
 
 /**
  * While the pipeline runs with its outputs held: say plainly that nothing is going out, and how to
@@ -12,6 +13,7 @@ import { isActive } from '../model/operations'
 export function HoldBar() {
   const nodes = useStore((s) => s.nodes)
   const snapshot = useStore((s) => s.snapshot)
+  const applied = useStore(appliedCanvas)
   const connected = useStore((s) => s.connected)
   if (!connected || snapshot?.status !== 'running' || !snapshot.outputsHeld) return null
   const isOutput = (id: string) =>
@@ -31,7 +33,9 @@ export function HoldBar() {
           : 'All outputs are held. Nothing is being sent or recorded.'}
       </span>
       <span className="text-emerald-300/80">
-        Start an output with the ▶ on its block, or all of them with the button above.
+        {applied
+          ? 'Start an output on its block or start all held outputs above.'
+          : 'Apply or undo pending changes before starting outputs.'}
       </span>
     </div>
   )
@@ -46,12 +50,23 @@ const names = (refs: WorkerRef[]): string => refs.map((r) => r.label).join(', ')
  */
 export function ChangesBar() {
   const status = useStore((s) => s.snapshot?.status ?? 'idle')
+  const different = useStore((s) => s.connected && s.snapshot?.docId !== s.meta.id)
   const diff = useStore((s) => s.plan?.diff)
   const nodes = useStore((s) => s.nodes)
+  if (status === 'running' && different && !diff)
+    return (
+      <div
+        role="status"
+        className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200"
+      >
+        Another pipeline is running. Program and Stop still refer to that pipeline.
+      </div>
+    )
   if (status !== 'running' || !diff || !hasChanges(diff)) return null
   const called = (ids: string[]): string => ids.map((id) => callOf(nodes, id)).join(', ')
 
   const parts: string[] = []
+  if (diff.documentChanged) parts.push('switch to the open pipeline')
   if (diff.start.length) parts.push(`start ${names(diff.start)}`)
   if (diff.restart.length) parts.push(`restart ${names(diff.restart)}`)
   if (diff.stop.length) parts.push(`stop ${names(diff.stop)}`)

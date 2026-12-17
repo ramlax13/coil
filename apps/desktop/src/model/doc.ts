@@ -113,7 +113,7 @@ export function callOf(nodes: FlowNode[], nodeId: string): string {
 
 /** The names the user has given, by block id: what the engine uses in its messages. */
 export function labelsOf(nodes: FlowNode[]): Record<string, string> {
-  const names: Record<string, string> = {}
+  const names = Object.create(null) as Record<string, string>
   for (const n of nodes) {
     const label = cleanLabel(n.data.label)
     if (label) names[n.id] = label

@@ -31,6 +31,9 @@ milestones.
 - **And:** the logo, the app icon and the brand guide (§14.18, `docs/brand.md`).
 - **Live operation (§14.19)** covers source flow and standby checks, transactional preflight,
   sender health, operator diagnostics and the Windows contribution and endurance labs.
+- **Operator actions (§14.20).** Compare the full settings of held blocks. A worker missing from
+  the live diff can still send to the old address on Start. Check the reviewed plan ID inside the
+  engine queue. Stats, a block ID or a document ID alone cannot identify the reviewed plan.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,

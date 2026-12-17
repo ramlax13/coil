@@ -84,6 +84,63 @@ describe('committing a live plan', () => {
     expect(previous.status).toBe('running')
   })
 
+  it('shows edits to a held output before a start can send to the previous address', async () => {
+    const original = single()
+    expect((await engine.apply(original, keys, { outputs: 'hold' })).ok).toBe(true)
+    const edited = single()
+    const dest = edited.nodes[1]!
+    dest.label = 'Control room'
+    dest.position.x += 100
+    expect(engine.plan(edited, keys).diff?.settings).toBeUndefined()
+    dest.config.url = 'rtmp://127.0.0.1:5678/live/new'
+    expect(engine.plan(edited, keys).diff).toMatchObject({
+      settings: ['out'],
+      start: [],
+      restart: [],
+      stop: []
+    })
+    expect((await engine.apply(edited, keys)).diff?.settings).toEqual(['out'])
+    expect(engine.plan(edited, keys).diff?.settings).toBeUndefined()
+    expect(engine.getSnapshot().nodes.out?.off).toBe('self')
+    expect(engine.getSnapshot().workers).toHaveLength(0)
+  })
+
+  it('tracks added, removed and rewired held outputs, even when the running workers are unchanged', async () => {
+    const extra = doc([keyed(), keyed('second'), output(), output('next')], ['cam>out', 'second>next'])
+    expect((await engine.apply(extra, keys, { outputs: 'hold' })).ok).toBe(true)
+    const edited = structuredClone(extra)
+    edited.edges[0]!.source = 'second'
+    edited.edges[1]!.source = 'cam'
+    expect(engine.plan(edited, keys).diff?.settings).toEqual(['next', 'out'])
+    const fewer = doc([keyed(), keyed('second'), output()], ['cam>out'])
+    expect(engine.plan(fewer, keys).diff?.settings).toEqual(['next'])
+    expect(engine.plan({ ...extra, id: 'another' }, keys).diff?.documentChanged).toBe(true)
+    const more = doc([...extra.nodes, output('added')], ['cam>out', 'second>next', 'cam>added'])
+    expect(engine.plan(more, keys).diff?.settings).toEqual(['added'])
+  })
+
+  it('rejects stale operator commands inside the queue, including a stop for a different pipeline', async () => {
+    const idle = engine.planId
+    const start = await engine.apply(single(), keys, { outputs: 'hold', expectedPlanId: idle })
+    expect(start.ok).toBe(true)
+    const before = engine.planId
+    expect(before).not.toBe(idle)
+    const updated = engine.apply({ ...single(), id: 'other' }, keys, { expectedPlanId: before })
+    const release = engine.setRunning({ allOutputs: true, expectedPlanId: before })
+    expect((await updated).ok).toBe(true)
+    expect(await release).toMatchObject({ ok: false, diagnostics: [{ code: 'engine.stalePlan' }] })
+    expect(engine.getSnapshot()).toMatchObject({ docId: 'other', outputsHeld: true, workers: [] })
+    await expect(engine.stop(before)).rejects.toThrow(/changed/)
+    expect((await engine.apply(single(), keys, { expectedPlanId: before })).ok).toBe(false)
+    const current = engine.getSnapshot().planId!
+    expect((await engine.setRunning({ on: ['out'], expectedPlanId: current })).ok).toBe(true)
+    expect(engine.restartWorker('egress:out', current)).toBe(false)
+    expect(engine.planId).not.toBe(current)
+    const released = engine.planId
+    await engine.stop(released)
+    expect(engine.planId).not.toBe(released)
+  })
+
   it('lets an operator stop a destination despite an unrelated missing file', async () => {
     expect((await engine.apply(single(), keys)).ok).toBe(true)
     vi.mocked(preflight).mockResolvedValue([

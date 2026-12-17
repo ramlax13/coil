@@ -123,6 +123,7 @@ const NO_HUB = { ports: { rtsp: 0, rtmp: 0, srt: 0 }, user: '', pass: '' }
 // Keep a stalled network socket from freezing the outgoing program until the transport times out.
 // This only parks readers of source paths with keep-alive, never a direct copy or an output.
 const SOURCE_STALL_MS = 1500
+const PLAN_CHANGED = 'The running pipeline changed. Check its current state and try again.'
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 
@@ -160,6 +161,7 @@ export class Engine {
   private status: EngineStatus = 'idle'
   private diagnostics: Diagnostic[] = []
   private revision = 0
+  private appliedId = randomBytes(16).toString('hex')
   private emitScheduled = false
   private queue: Promise<unknown> = Promise.resolve()
   private initialized: Promise<number> | null = null
@@ -283,6 +285,15 @@ export class Engine {
     }
   }
 
+  /** An opaque ID for the state an operator reviewed, stable across telemetry and automatic switches. */
+  get planId(): string {
+    return this.appliedId
+  }
+
+  private stale(expected: string | undefined): boolean {
+    return expected !== undefined && expected !== this.appliedId
+  }
+
   /** Dry run: compile a document and report what applying it would change. Starts and stops nothing. */
   plan(rawDoc: unknown, secrets: Secrets = this.secrets): PlanResult {
     const parsed = parseDoc(rawDoc)
@@ -298,7 +309,7 @@ export class Engine {
       return {
         plan,
         diagnostics: plan.diagnostics,
-        diff: diffPlans(this.current, this.identify(running, secrets, setup))
+        diff: this.compare(this.identify(running, secrets, setup), parsed.doc, plan, off)
       }
     } catch {
       // A secret is missing, so identities cannot be computed. preflight() reports which.
@@ -340,9 +351,14 @@ export class Engine {
   apply(
     rawDoc: unknown,
     secrets: Secrets = {},
-    opts: { outputs?: RunState['outputs'] } = {}
+    opts: { outputs?: RunState['outputs']; expectedPlanId?: string } = {}
   ): Promise<ApplyResult> {
     return this.exclusive(async () => {
+      if (this.stale(opts.expectedPlanId))
+        return {
+          ok: false,
+          diagnostics: [{ severity: 'error', code: 'engine.stalePlan', message: PLAN_CHANGED }]
+        }
       try {
         await this.init()
       } catch (err) {
@@ -374,7 +390,12 @@ export class Engine {
    * block being started gets the key as it is now.
    */
   setRunning(
-    change: { on?: readonly string[]; off?: readonly string[]; allOutputs?: boolean },
+    change: {
+      on?: readonly string[]
+      off?: readonly string[]
+      allOutputs?: boolean
+      expectedPlanId?: string | undefined
+    },
     secrets: Secrets = this.secrets
   ): Promise<ApplyResult> {
     return this.exclusive(async () => {
@@ -382,6 +403,7 @@ export class Engine {
         ok: false,
         diagnostics: [{ severity: 'error', code, message, ...(nodeId ? { nodeId } : {}) }]
       })
+      if (this.stale(change.expectedPlanId)) return refuse('engine.stalePlan', PLAN_CHANGED)
       const doc = this.doc
       if (!doc || !this.current) return refuse('run.notRunning', 'The pipeline is not running')
       for (const id of [...(change.on ?? []), ...(change.off ?? [])]) {
@@ -425,7 +447,8 @@ export class Engine {
   }
 
   /** Tell the engine what blocks are called now, for its messages. Restarts nothing. */
-  rename(names: Readonly<Record<string, string>>): void {
+  rename(names: Readonly<Record<string, string>>, expectedPlanId?: string): void {
+    if (this.stale(expectedPlanId)) return
     this.names = new Map(Object.entries(names).filter(([, name]) => name.trim() !== ''))
   }
 
@@ -458,7 +481,7 @@ export class Engine {
       this.runtime ??= await allocateRuntime()
       const setup = this.buildSetup(running, secrets, this.runtime)
       const desired = this.identify(running, secrets, setup)
-      const diff = diffPlans(this.current, desired)
+      const diff = this.compare(desired, doc, plan, off)
       await this.reconcile(doc, running, secrets, setup, desired, diff, {
         full: plan,
         run,
@@ -496,6 +519,49 @@ export class Engine {
         }
       ])
     }
+  }
+
+  /**
+   * The live diff cannot see a held destination. Changing its address, adding another output or
+   * editing a stopped encoder must still offer Apply. Otherwise Start would use the old document.
+   * Include the full worker spec for filters folded into a stopped encoder, and the original config
+   * and connections for unfinished outputs whose worker cannot even be compiled yet.
+   */
+  private compare(
+    desired: IdentifiedPlan,
+    doc: PipelineDoc,
+    full: RunPlan,
+    off: ReadonlyMap<string, OffReason>
+  ): PlanDiff {
+    const diff = diffPlans(this.current, desired)
+    if (!this.doc || !this.full) return diff
+    if (doc.id !== this.doc.id) diff.documentChanged = true
+    if (!off.size && !this.off.size) return diff
+    const candidates = new Set([...off.keys(), ...this.off.keys()])
+    const identity = (pipeline: PipelineDoc, plan: RunPlan) => {
+      const specs = new Map(plan.workers.map((w) => [w.nodeIds.at(-1), w.specHash]))
+      const inputs = new Map<string, string[][]>()
+      for (const e of pipeline.edges) {
+        if (!candidates.has(e.target)) continue
+        inputs.set(e.target, [...(inputs.get(e.target) ?? []), [e.source, e.targetHandle ?? '']])
+      }
+      const hashes = new Map<string, string>()
+      for (const n of pipeline.nodes) {
+        if (!candidates.has(n.id)) continue
+        hashes.set(n.id, hashOf([n.type, n.config, inputs.get(n.id), specs.get(n.id)]))
+      }
+      return hashes
+    }
+    const before = identity(this.doc, this.full)
+    const after = identity(doc, full)
+    const settings = new Set(diff.settings)
+    for (const id of candidates) {
+      // A hold or release on a present node is already reflected by the running diff.
+      if (before.has(id) && after.has(id) && off.has(id) !== this.off.has(id)) continue
+      if (before.get(id) !== after.get(id)) settings.add(id)
+    }
+    if (settings.size) diff.settings = [...settings].sort()
+    return diff
   }
 
   private async reconcile(
@@ -547,6 +613,7 @@ export class Engine {
     }
     await this.stopWorkers([...diff.stop, ...diff.restart].map((w) => w.id))
     this.doc = doc
+    this.appliedId = randomBytes(16).toString('hex')
     if (state.record)
       this.names = new Map(doc.nodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : [])))
     this.secrets = secrets
@@ -570,8 +637,9 @@ export class Engine {
   }
 
   /** Stop the pipeline: every worker, then the hub. */
-  stop(): Promise<void> {
+  stop(expectedPlanId?: string): Promise<void> {
     return this.exclusive(async () => {
+      if (this.stale(expectedPlanId)) throw new Error(PLAN_CHANGED)
       if (this.status === 'idle') return
       this.setStatus('stopping')
       // Previews first: they read the hub, and nothing may be left running once this returns.
@@ -585,6 +653,7 @@ export class Engine {
       this.off = new Map()
       this.setup = null
       this.doc = null
+      this.appliedId = randomBytes(16).toString('hex')
       this.runtime = null
       this.secrets = {}
       this.redactor.setSecrets([])
@@ -623,8 +692,8 @@ export class Engine {
   }
 
   /** Restart one worker now, skipping backoff. */
-  restartWorker(id: string): boolean {
-    if (this.status !== 'running') return false
+  restartWorker(id: string, expectedPlanId?: string): boolean {
+    if (this.stale(expectedPlanId) || this.status !== 'running') return false
     const worker = this.workers.get(id)
     if (!worker) return false
     this.note('Operator requested a restart.', id, worker.snapshot().nodeIds)
@@ -757,6 +826,7 @@ export class Engine {
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
     const snapshot: EngineSnapshot = {
       revision: this.revision,
+      planId: this.appliedId,
       status: this.status,
       workers,
       nodes: this.nodeHealth(workers),

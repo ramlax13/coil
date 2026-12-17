@@ -10,6 +10,7 @@ import type { Edge } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { DragEvent } from 'react'
 import { canConnect } from '../model/doc'
+import { appliedCanvas, routeClass } from '../model/routing'
 import { useStore } from '../store'
 import { BlockNode } from './BlockNode'
 
@@ -19,7 +20,7 @@ export const DRAG_TYPE = 'application/x-coil-block'
 export function Canvas() {
   const nodes = useStore((s) => s.nodes)
   const edges = useStore((s) => s.edges)
-  const health = useStore((s) => s.snapshot?.nodes)
+  const health = useStore((s) => (appliedCanvas(s) ? s.snapshot?.nodes : undefined))
   const onNodesChange = useStore((s) => s.onNodesChange)
   const onEdgesChange = useStore((s) => s.onEdgesChange)
   const onConnect = useStore((s) => s.onConnect)
@@ -45,8 +46,8 @@ export function Canvas() {
   const shownEdges = useMemo<Edge[]>(
     () =>
       edges.map((e) => {
-        const live = health?.[e.source]?.state === 'running' && health[e.target]?.state === 'running'
-        return live ? { ...e, className: 'live' } : e
+        const className = health && routeClass(e, health)
+        return className ? { ...e, className } : e
       }),
     [edges, health]
   )

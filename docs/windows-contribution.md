@@ -73,7 +73,9 @@ creates its own endpoints on available ports. Run one rehearsal at a time on a m
    measured levels and track count. Use the same number of audio tracks on both sources. Select the
    encoder to check program format. Wait for **backup ready**. A silent or still standby cannot qualify
    with the backup check enabled. Use an intentional slate only with the appropriate checks disabled.
-3. **Start the outputs individually.** Check the receiver picture, sound, time, captions and return feed
+3. **Start the outputs individually.** After editing a held address, review and apply the change. Check
+   that the destination is still held, then press Start. When a different pipeline is open, the Program
+   strip and Stop refer to the running one. Check the receiver picture, sound, time, captions and return feed
    after each start. Confirm service and elementary stream IDs on a transport analyser. A UDP sender
    can show **Sending** even with the wrong receiver address. **Ready** on an SRT listener means a
    receiver can connect. Neither indication proves the receiver has decoded the signal.
@@ -116,8 +118,10 @@ The run keeps both senders connected. Use the shorter rehearsal separately for a
   missing media, a receiver sampling gap above three seconds, a UDP clock step above 500 ms, unexpected
   restarts, failed checks or surviving children. The NDJSON records the limits used.
 - Require exit code zero and a final `finish` record with `passed: true`. Inspect `violation` records and
-  the resource trend. A scheduling pause on the test host can delay all receivers together. Retain that
-  failed run, investigate and repeat on a quiet machine.
+  the resource trend. The first violation creates a `fault` record with up to eight recent readings,
+  both source clocks, encoder and output progress, free memory and event-loop delay. Use these to check
+  whether the two senders and the receivers paused together. Retain any failed run and investigate
+  before repeating on a quiet machine.
 
 ## Release decision
 
