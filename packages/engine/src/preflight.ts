@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
-import { deviceFieldsOf, getBlock, pathFieldsOf } from '@coil/blocks'
+import { deviceFieldsOf, getBlock, pathFieldsOf, udpInput } from '@coil/blocks'
+import { SecretRefSchema } from '@coil/schema'
 import type { CaptureDevices, Diagnostic, PipelineDoc, RunPlan } from '@coil/schema'
 import type { BinaryPaths } from './binaries'
 import { listCaptureDevices } from './devices'
@@ -11,6 +12,7 @@ import { secretsUsedByPlan } from './plan/resolve'
 export interface FfmpegInfo {
   version: string
   major: number
+  enhancedRtmp: boolean
   encoders: Set<string>
   protocols: Set<string>
   filters: Set<string>
@@ -84,14 +86,16 @@ export function probeFfmpeg(ffmpeg: string): Promise<FfmpegInfo> {
     probe = (async () => {
       const version = parseFfmpegVersion(await run(ffmpeg, ['-hide_banner', '-version']))
       if (!version) throw new Error('not an ffmpeg executable')
-      const [encoders, protocols, filters, devices] = await Promise.all([
+      const [encoders, protocols, filters, devices, rtmp] = await Promise.all([
         run(ffmpeg, ['-hide_banner', '-encoders']),
         run(ffmpeg, ['-hide_banner', '-protocols']),
         run(ffmpeg, ['-hide_banner', '-filters']),
-        run(ffmpeg, ['-hide_banner', '-devices'])
+        run(ffmpeg, ['-hide_banner', '-devices']),
+        run(ffmpeg, ['-hide_banner', '-h', 'protocol=rtmp']).catch(() => '')
       ])
       return {
         ...version,
+        enhancedRtmp: rtmp.includes('-rtmp_enhanced_codecs'),
         encoders: parseEncoders(encoders),
         protocols: parseProtocols(protocols),
         filters: parseFilters(filters),
@@ -141,6 +145,8 @@ export interface PreflightContext {
   secrets: Readonly<Record<string, string>>
   /** Listener ports our own running hub already holds; those are not "in use by something else". */
   heldPorts?: { rtmp?: number; srt?: number }
+  /** Actual UDP bindings kept across a live edit. A held port on a different interface is distinct. */
+  heldUdp?: ReadonlySet<string>
 }
 
 const err = (code: string, message: string, nodeId?: string, field?: string): Diagnostic => ({
@@ -151,6 +157,21 @@ const err = (code: string, message: string, nodeId?: string, field?: string): Di
   ...(field ? { field } : {})
 })
 
+interface DatagramPort {
+  host: string
+  port: number
+}
+
+const overlaps = (a: DatagramPort, b: DatagramPort) =>
+  a.port === b.port && (a.host === b.host || a.host === '0.0.0.0' || b.host === '0.0.0.0')
+export function udpBinding(node: PipelineDoc['nodes'][number]): DatagramPort | undefined {
+  if (node.type !== 'input.udp') return undefined
+  const parsed = udpInput.config.safeParse(node.config)
+  if (!parsed.success || parsed.data.multicastGroup) return undefined // Multicast receivers can share a port.
+  const { port, interfaceAddress, exposure } = parsed.data
+  return { port, host: interfaceAddress ?? (exposure === 'local' ? '127.0.0.1' : '0.0.0.0') }
+}
+
 /** Check what each worker says it needs of ffmpeg (`WorkerPlan.needs`) against this build and this computer. */
 async function checkNeeds(plan: RunPlan, ffmpeg: string, info: FfmpegInfo): Promise<Diagnostic[]> {
   const out: Diagnostic[] = []
@@ -158,6 +179,14 @@ async function checkNeeds(plan: RunPlan, ffmpeg: string, info: FfmpegInfo): Prom
   for (const w of plan.workers) {
     // The last block of a worker is the one the user would change: the encoder, not its filters.
     const nodeId = w.nodeIds.at(-1)
+    if (!info.enhancedRtmp && w.argv.includes('-rtmp_enhanced_codecs'))
+      out.push(
+        err(
+          'preflight.enhancedRtmp',
+          'This stream needs enhanced RTMP for HEVC or multiple audio tracks. Install an FFmpeg build with rtmp_enhanced_codecs.',
+          nodeId
+        )
+      )
     for (const need of w.needs ?? []) {
       const colon = need.indexOf(':')
       const kind = need.slice(0, colon)
@@ -264,10 +293,42 @@ export async function preflight(
   }
 
   for (const [id, nodeIds] of secretsUsedByPlan(plan)) {
-    if (ctx.secrets[id] === undefined || ctx.secrets[id] === '') {
+    const value = ctx.secrets[id]
+    if (!Object.hasOwn(ctx.secrets, id) || typeof value !== 'string' || value === '') {
       for (const nodeId of nodeIds)
         out.push(err('preflight.secretMissing', `No value has been set for secret "${id}"`, nodeId))
+    } else if (/[\r\n\0]/.test(value) || Buffer.from(value).toString() !== value) {
+      for (const nodeId of nodeIds)
+        out.push(err('preflight.secretInvalid', 'Enter a single line with no invalid characters.', nodeId))
     }
+  }
+
+  for (const node of activeNodes) {
+    if (node.type !== 'input.srtCaller' && node.type !== 'output.srt') continue
+    const streamId = node.config.streamId
+    if (typeof streamId === 'string' && (Buffer.byteLength(streamId) > 512 || /[\r\n\0]/.test(streamId)))
+      out.push(
+        err(
+          'preflight.streamId',
+          'Use one line of at most 512 UTF-8 bytes for the SRT stream ID.',
+          node.id,
+          'streamId'
+        )
+      )
+    const ref = SecretRefSchema.safeParse(node.config.passphrase)
+    if (!ref.success) continue
+    const value = ctx.secrets[ref.data.$secret]
+    if (typeof value !== 'string' || !value) continue
+    const bytes = Buffer.byteLength(value)
+    if (bytes < 10 || bytes > 80)
+      out.push(
+        err(
+          'preflight.srtPassphrase',
+          'Use an SRT passphrase of 10 to 80 UTF-8 bytes.',
+          node.id,
+          'passphrase'
+        )
+      )
   }
 
   // Every file a block reads must be readable and every folder it writes must be writable. Which
@@ -280,6 +341,7 @@ export async function preflight(
       if (typeof path !== 'string' || path === '') continue
       try {
         if (kind === 'file') {
+          if (!(await stat(path)).isFile()) throw new Error('not a file')
           await access(path, constants.R_OK)
         } else {
           if (!(await stat(path)).isDirectory()) throw new Error('not a directory')
@@ -322,10 +384,27 @@ export async function preflight(
 
   const checked = new Set<string>()
   const listeners = plan.hubPaths.flatMap((p) => [
-    ...(p.ingest ? [{ nodeId: p.nodeId, ...p.ingest }] : []),
-    ...(p.serve ?? [])
+    ...(p.ingest ? [{ nodeId: p.nodeId, path: p.name, mode: 'publish', ...p.ingest }] : []),
+    ...(p.serve ?? []).map((s) => ({ ...s, path: p.name, mode: 'read' }))
   ])
   for (const ingest of listeners) {
+    if (ingest.protocol === 'srt') {
+      const key = ctx.secrets[ingest.key.$secret]
+      if (
+        typeof key === 'string' &&
+        (key.includes(':') ||
+          Buffer.byteLength(`${ingest.mode}:${ingest.path}:${ingest.nodeId}:${key}`) > 512)
+      ) {
+        out.push(
+          err(
+            'preflight.srtKey',
+            'Use a key without a colon that fits the 512-byte SRT stream ID.',
+            ingest.nodeId,
+            'streamKey'
+          )
+        )
+      }
+    }
     if (checked.has(ingest.protocol)) continue
     checked.add(ingest.protocol)
     if (ctx.heldPorts?.[ingest.protocol] === ingest.port) continue
@@ -344,6 +423,39 @@ export async function preflight(
         )
       )
     }
+  }
+  // SRT is a UDP listener, too. Check the plan as well as the OS: two new sockets will
+  // each look free in isolation. Preserve valid unicast uses on separate interfaces.
+  const bound: DatagramPort[] = listeners
+    .filter((s) => s.protocol === 'srt')
+    .map((s) => ({
+      host: s.exposure === 'lan' ? '0.0.0.0' : '127.0.0.1',
+      port: s.port
+    }))
+  for (const node of activeNodes) {
+    const binding = udpBinding(node)
+    if (!binding) continue
+    const { host, port } = binding
+    if (bound.some((other) => overlaps(binding, other))) {
+      out.push(
+        err(
+          'preflight.udpConflict',
+          `Another UDP or SRT input or listener uses port ${port} on this interface.`,
+          node.id,
+          'port'
+        )
+      )
+    } else if (!ctx.heldUdp?.has(`${host}:${port}`) && !(await isUdpPortFree(port, host))) {
+      out.push(
+        err(
+          'preflight.portInUse',
+          `Cannot bind UDP port ${port} on ${host}. Check the interface and other programs.`,
+          node.id,
+          'port'
+        )
+      )
+    }
+    bound.push(binding)
   }
   return out
 }

@@ -2,6 +2,9 @@ import { z } from 'zod'
 import type { Arg, ArgPart } from '@coil/schema'
 import { defineBlock } from './define'
 
+/** Used both by ffmpeg and by the standby qualification window. */
+export const WATCH_FPS = 5
+
 const text = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '')
 
 const after = (title: string, what: string, fallback: number) =>
@@ -23,13 +26,17 @@ export interface WatchSettings {
 
 /**
  * The ffmpeg command that watches one hub stream for faults: decode, detect, discard. Used by the
- * Stream alarm block, and by a Backup switch that is set to act on faults in its main source.
+ * Stream alarm block, and by a Backup switch that checks the main source or its standby.
  */
-export function watchCommand(read: ArgPart, t: WatchSettings): { argv: Arg[]; needs: string[] } {
+export function watchCommand(
+  read: ArgPart,
+  t: WatchSettings,
+  requireBoth = false
+): { argv: Arg[]; needs: string[] } {
   const video = [
     // Small and slow is enough to tell black from picture and still from moving, and keeps the
     // cost of watching to little more than the decode.
-    'fps=5',
+    `fps=${WATCH_FPS}`,
     'scale=320:-2',
     ...(t.blackAfterSec > 0
       ? [
@@ -50,7 +57,7 @@ export function watchCommand(read: ArgPart, t: WatchSettings): { argv: Arg[]; ne
       // Decoded, not copied, so reading over RTSP is right here, as it is for an encoder.
       ...['-rtsp_transport', 'tcp', '-i'],
       [read],
-      ...['-map', '0:v:0?', '-map', '0:a:0?'],
+      ...['-map', requireBoth ? '0:v:0' : '0:v:0?', '-map', requireBoth ? '0:a:0' : '0:a:0?'],
       ...['-vf', video.join(',')],
       ...(audio.length > 0 ? ['-af', audio.join(',')] : []),
       ...['-f', 'null', '-']
@@ -108,6 +115,7 @@ export const streamAlarm = defineBlock({
         argv,
         restart: 'always',
         watch: true,
+        alarmTiming: { blackAfterSec: config.blackAfterSec, frozenAfterSec: config.frozenAfterSec },
         needs
       }
     }

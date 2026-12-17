@@ -53,27 +53,30 @@ export const failoverSwitch = defineBlock({
       description:
         'Treat the main source as lost while its picture is black or frozen or its sound is silent, even though it is still connected. Costs one extra decode of the main source'
     }),
+    verifyBackup: z.boolean().default(false).meta({
+      title: 'Check the backup before switching',
+      description:
+        'Require moving video and sound before an automatic switch. A black, frozen or silent backup stays unavailable. Uses one extra decode. Leave off for a still or silent standby.'
+    }),
     faultAfterSec: z.number().int().min(1).max(120).default(5).meta({
       title: 'Bad picture or sound for (s)',
       description: 'How long the picture must be black or still, or the sound silent, to count'
     })
   }),
   plan(config) {
+    const watch = {
+      blackAfterSec: config.faultAfterSec,
+      frozenAfterSec: config.faultAfterSec,
+      silentAfterSec: config.faultAfterSec,
+      silenceBelowDb: -50
+    }
     return {
       switch: {
         mode: config.mode,
         switchAfterSec: config.switchAfterSec,
         returnAfterSec: config.returnAfterSec,
-        ...(config.switchOnFaults
-          ? {
-              watch: {
-                blackAfterSec: config.faultAfterSec,
-                frozenAfterSec: config.faultAfterSec,
-                silentAfterSec: config.faultAfterSec,
-                silenceBelowDb: -50
-              }
-            }
-          : {})
+        ...(config.switchOnFaults ? { watch } : {}),
+        ...(config.verifyBackup ? { watchBackup: watch } : {})
       }
     }
   }

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "id": "windows-contribution",
+  "name": "Contribution rehearsal",
+  "nodes": [
+    {
+      "id": "main",
+      "type": "input.srtListen",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "label": "Main · SRT",
+      "config": {
+        "port": 19001,
+        "exposure": "local",
+        "streamKey": {
+          "$secret": "main_key"
+        }
+      }
+    },
+    {
+      "id": "spare",
+      "type": "input.rtmpListen",
+      "position": {
+        "x": 0,
+        "y": 190
+      },
+      "label": "Standby · RTMP",
+      "config": {
+        "port": 11935,
+        "exposure": "local",
+        "streamKey": {
+          "$secret": "spare_key"
+        }
+      }
+    },
+    {
+      "id": "take",
+      "type": "switch.failover",
+      "position": {
+        "x": 320,
+        "y": 90
+      },
+      "label": "Source selection",
+      "config": {
+        "mode": "auto",
+        "switchAfterSec": 2,
+        "returnAfterSec": 5,
+        "switchOnFaults": true,
+        "verifyBackup": true,
+        "faultAfterSec": 3
+      }
+    },
+    {
+      "id": "program",
+      "type": "process.encode",
+      "position": {
+        "x": 640,
+        "y": 90
+      },
+      "label": "Program · 720p59.94",
+      "config": {
+        "width": 1280,
+        "height": 720,
+        "fps": 59.94,
+        "videoBitrateKbps": 4500,
+        "preset": "veryfast",
+        "audioBitrateKbps": 160,
+        "keyframeIntervalSec": 1,
+        "slateText": "STANDING BY"
+      }
+    },
+    {
+      "id": "srt",
+      "type": "output.srt",
+      "position": {
+        "x": 960,
+        "y": -90
+      },
+      "label": "Contribution · SRT",
+      "config": {
+        "host": "127.0.0.1",
+        "port": 19002,
+        "streamId": "publish:live/program-srt",
+        "serviceId": 7,
+        "pmtPid": 480,
+        "videoPid": 481,
+        "audioPid": 482,
+        "audioLanguages": "eng"
+      }
+    },
+    {
+      "id": "rtmp",
+      "type": "output.rtmp",
+      "position": {
+        "x": 960,
+        "y": 90
+      },
+      "label": "Distribution · RTMP",
+      "config": {
+        "url": "rtmp://127.0.0.1:11936/live/program-rtmp"
+      }
+    },
+    {
+      "id": "udp",
+      "type": "output.udp",
+      "position": {
+        "x": 960,
+        "y": 270
+      },
+      "label": "Confidence · UDP",
+      "config": {
+        "host": "127.0.0.1",
+        "port": 19003,
+        "serviceId": 7,
+        "pmtPid": 480,
+        "videoPid": 481,
+        "audioPid": 482,
+        "audioLanguages": "eng"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "m",
+      "source": "main",
+      "target": "take",
+      "targetHandle": "main"
+    },
+    {
+      "id": "b",
+      "source": "spare",
+      "target": "take",
+      "targetHandle": "backup"
+    },
+    {
+      "id": "e",
+      "source": "take",
+      "target": "program"
+    },
+    {
+      "id": "to-srt",
+      "source": "program",
+      "target": "srt"
+    },
+    {
+      "id": "to-rtmp",
+      "source": "program",
+      "target": "rtmp"
+    },
+    {
+      "id": "to-udp",
+      "source": "program",
+      "target": "udp"
+    }
+  ]
+}

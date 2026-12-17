@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { hasErrors, HostMethods, NodeIdSchema } from '@coil/schema'
 import type { HostEvent, HostMethod, HostParams, HostResult, PreviewSink } from '@coil/schema'
 import type { Engine } from '../engine'
-import { ingestAddress, listenerAddress } from '../hub/config'
 
 /** Where secret values live. The host never hands values back to a UI; it only uses them to run pipelines. */
 export interface SecretStore {
@@ -137,10 +136,10 @@ export class HostService {
 
     'engine.plan': async ({ doc }) => {
       const secrets = this.opts.secrets.all()
-      const result = this.opts.engine.plan(doc, secrets)
       // Include the pre-start checks (missing file, missing key, port in use), so the editor can show
       // what would block Start before the user presses it.
       const diagnostics = await this.opts.engine.preflight(doc, secrets)
+      const result = this.opts.engine.plan(doc, secrets)
       return {
         plan: result.plan,
         diagnostics,
@@ -183,22 +182,9 @@ export class HostService {
       return null
     },
 
-    'ingest.address': ({ nodeId }) => {
-      const info = this.opts.engine.getSnapshot().ingests.find((i) => i.nodeId === nodeId)
-      if (!info) return null
-      const keyId = this.opts.engine.ingestKeyId(nodeId)
-      const key = keyId ? this.opts.secrets.all()[keyId] : undefined
-      if (key === undefined) return null
-      return ingestAddress(info, info.exposure === 'lan' ? lanAddress() : '127.0.0.1', key)
-    },
+    'ingest.address': ({ nodeId }) => this.opts.engine.activeIngestAddress(nodeId, lanAddress),
 
-    'listener.address': ({ nodeId }) => {
-      const info = this.opts.engine.listenerInfo(nodeId)
-      const key = info ? this.opts.secrets.all()[info.keyId] : undefined
-      if (!info || key === undefined) return null
-      const host = info.exposure === 'lan' ? lanAddress() : '127.0.0.1'
-      return { url: listenerAddress({ nodeId, port: info.port }, info.path, host, key) }
-    },
+    'listener.address': ({ nodeId }) => this.opts.engine.activeListenerAddress(nodeId, lanAddress),
 
     'devices.list': () => this.opts.engine.listDevices(),
 

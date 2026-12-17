@@ -136,7 +136,9 @@ export const WorkerPlanSchema = z.object({
    */
   needs: z.array(z.string()).optional(),
   /** This worker watches its stream for faults; the engine reads alarms from what it logs. */
-  watch: z.boolean().optional()
+  watch: z.boolean().optional(),
+  /** FFmpeg emits the start of every black frame sequence, including brief transitions. */
+  alarmTiming: z.object({ blackAfterSec: z.number(), frozenAfterSec: z.number() }).optional()
 })
 export type WorkerPlan = z.infer<typeof WorkerPlanSchema>
 
@@ -152,7 +154,9 @@ export const SwitchPlanSchema = z.object({
   /** How long main must be back before it is used again. */
   returnAfterSec: z.number(),
   /** The worker that watches the main source for faults, when the switch acts on those too. */
-  watcher: z.string().optional()
+  watcher: z.string().optional(),
+  /** A monitored backup must have a healthy observation window before an automatic take. */
+  standby: z.object({ watcher: z.string(), checkSec: z.number() }).optional()
 })
 export type SwitchPlan = z.infer<typeof SwitchPlanSchema>
 

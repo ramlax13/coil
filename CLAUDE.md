@@ -29,6 +29,8 @@ milestones.
 - **Latest:** Preview (start with outputs held), starting and stopping one encoder or output, and a name
   for every block (§14.17).
 - **And:** the logo, the app icon and the brand guide (§14.18, `docs/brand.md`).
+- **Live operation (§14.19)** covers source flow and standby checks, transactional preflight,
+  sender health, operator diagnostics and the Windows contribution and endurance labs.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,
@@ -227,6 +229,8 @@ the definition.
 ```bash
 npm run check              # typecheck + lint + unit tests (fast, no binaries)
 npm run test:integration   # real hub + real ffmpeg (~9 min; needs fetch-binaries and ffmpeg)
+npm run demo:contribution  # measure a synthetic main loss and return at all three receivers
+npm run test:soak          # 12 hours by default, see docs/windows-contribution.md
 npm run engine -- plan examples/file-to-hls.json
 npm run engine -- run <pipeline.json> --verbose
 npm run format             # prettier
@@ -269,6 +273,12 @@ Run a single integration file with `npx vitest run --project integration package
   ffmpeg rewrites an HLS playlist that way, so a test never reads the live one: use `copyOfHls`.
 - The CC1 test signal writes field one. At 60 fps a recording can start with field-two padding. Select
   `-data_field first` when decoding this fixture or ffmpeg can follow the empty field for the entire run.
+- A publisher can remain attached for many seconds after its last packet. Use monotonic time and
+  counters from fresh hub polls. Test the picture and sound at the receivers during a cut.
+- `lavfi.black_start` marks even a single black frame. Keep the black hold in the engine. A standby
+  detector also needs advancing video on the current publisher before it can approve a take.
+- Keep diagnostics on an allowlist. Never serialize a whole snapshot, URL, log tail or process argument
+  list into the operator's shareable report.
 - After an interrupted test run, check for strays: `tasklist | grep -i -E "ffmpeg|mediamtx"`.
 
 ## Testing expectations

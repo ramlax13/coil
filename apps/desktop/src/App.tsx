@@ -5,6 +5,7 @@ import { Inspector } from './components/Inspector'
 import { Palette } from './components/Palette'
 import { ChangesBar, DiagnosticsBar, HoldBar, Toasts } from './components/StatusBars'
 import { Toolbar } from './components/Toolbar'
+import { OutputStrip } from './components/Operations'
 import { useStore } from './store'
 
 export function App() {
@@ -25,6 +26,7 @@ export function App() {
     <ReactFlowProvider>
       <div className="flex h-full flex-col">
         <Toolbar />
+        <OutputStrip />
         <HoldBar />
         <ChangesBar />
         <div className="flex min-h-0 flex-1">

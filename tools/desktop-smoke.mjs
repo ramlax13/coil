@@ -231,8 +231,40 @@ try {
     log(`screenshot: ${screenshotFile}`)
   }
 
+  const click = (name) =>
+    app.evaluate(
+      `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(name)} && !b.disabled && b.getClientRects().length).click()`
+    )
+  await waitFor('live output status', () =>
+    app.evaluate(`document.querySelector('[aria-label="Applied outputs"]')?.innerText.includes('Writing')`)
+  )
+  await click('Activity')
+  await waitFor('activity after reload', () =>
+    app.evaluate(`document.querySelector('dialog[open]')?.innerText.includes('Pipeline started.')`)
+  )
+  check(true, 'the applied destination and engine events survived the page reload')
+  if (screenshotFile) {
+    await sleep(450)
+    const shot = await app.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(screenshotFile + '.activity.png', Buffer.from(shot.data, 'base64'))
+  }
+  check(
+    await app.evaluate(
+      `[...document.querySelectorAll('dialog[open] button')].some(b=>b.textContent.includes('Save diagnostics'))`
+    ),
+    'diagnostics are available in Activity'
+  )
+  await click('Close')
+  await click('Stop')
+  await click('Keep running')
+  state = await app.rpc('state.get')
+  check(
+    state.snapshot.workers.map((w) => w.pid).join(',') === pids,
+    'cancelling Stop left the pipeline intact'
+  )
   // --- stop, quit, and nothing left behind ---
-  await app.rpc('engine.stop')
+  await click('Stop')
+  await click('Stop all')
   await waitFor('the pipeline to stop', async () => (await app.rpc('state.get')).snapshot.status === 'idle')
   app.evaluate('window.close()').catch(() => {})
   const code = await Promise.race([app.exit, sleep(30_000).then(() => 'timeout')])
@@ -271,7 +303,16 @@ try {
       // The app is past answering.
     }
   }
-  if (app?.isRunning()) app.child.kill()
+  if (app?.isRunning()) {
+    try {
+      await app.rpc('engine.stop')
+      await app.evaluate('window.close()').catch(() => {})
+      await Promise.race([app.exit, sleep(5000)])
+    } catch {
+      /* the app is already going away */
+    }
+    if (app.isRunning()) app.child.kill()
+  }
 } finally {
   if (!args.includes('--keep')) {
     await sleep(500)

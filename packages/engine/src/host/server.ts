@@ -29,7 +29,7 @@ export interface HostServer {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024
-const HEARTBEAT_MS = 15_000
+const HEARTBEAT_MS = 3000
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -129,7 +129,8 @@ export function startHostServer(opts: HostServerOptions): Promise<HostServer> {
       if (err instanceof HostError)
         return send(res, err.code === 'unknown-method' ? 404 : 400, { ok: false, error: err.message })
       // Internal detail stays in the server's own log; the client gets a generic message.
-      console.error(`host call ${request.method} failed:`, err)
+      // An Error object can include a complete process command or a failed request with secrets.
+      console.error(`host call ${request.method} failed`)
       send(res, 500, { ok: false, error: 'Internal error' })
     }
   }
@@ -140,7 +141,16 @@ export function startHostServer(opts: HostServerOptions): Promise<HostServer> {
       'Cache-Control': 'no-store',
       'X-Accel-Buffering': 'no'
     })
-    const write = (event: HostEvent | { type: 'ping' }) => res.write(JSON.stringify(event) + '\n')
+    const write = (event: HostEvent | { type: 'ping' }) => {
+      if (res.destroyed || res.writableEnded) return
+      // A suspended renderer must never make the engine queue an entire show's telemetry.
+      // Force a reconnect and a fresh state.get instead of accumulating unbounded history.
+      if (res.writableLength >= 512 * 1024) {
+        res.destroy()
+        return
+      }
+      res.write(JSON.stringify(event) + '\n')
+    }
     streams.add(res)
     const unsubscribe = opts.host.on(write)
     const heartbeat = setInterval(() => write({ type: 'ping' }), HEARTBEAT_MS)
@@ -236,7 +246,11 @@ export function startHostServer(opts: HostServerOptions): Promise<HostServer> {
       'Referrer-Policy': 'no-referrer',
       'Cache-Control': 'no-cache'
     })
-    createReadStream(file).pipe(res)
+    const stream = createReadStream(file)
+    // The asset can be replaced during a rebuild, after the successful stat.
+    stream.on('error', () => res.destroy())
+    res.once('close', () => stream.destroy())
+    stream.pipe(res)
   }
 
   const server = createServer((req, res) => {

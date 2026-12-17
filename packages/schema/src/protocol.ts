@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DiagnosticSchema } from './diagnostics'
+import { NodeIdSchema } from './doc'
 import { WorkerKindSchema } from './plan'
 
 /**
@@ -22,13 +23,16 @@ export type WorkerState = z.infer<typeof WorkerStateSchema>
 
 export const WorkerStatsSchema = z.object({
   fps: z.number().optional(),
+  videoFrames: z.number().optional(),
   bitrateKbps: z.number().optional(),
   speed: z.number().optional(),
   outTimeMs: z.number(),
   dropFrames: z.number().optional(),
   dupFrames: z.number().optional(),
   /** Media time minus wall time since output first advanced. Grows when latency is accumulating. */
-  driftMs: z.number().optional()
+  driftMs: z.number().optional(),
+  /** Elapsed monotonic time since output timestamps last moved. */
+  progressAgeMs: z.number().optional()
 })
 export type WorkerStats = z.infer<typeof WorkerStatsSchema>
 
@@ -75,7 +79,17 @@ export const NodeHealthSchema = z.object({
    */
   off: z.enum(['self', 'upstream']).optional(),
   /** For a Stream alarm block: the faults it currently sees. Absent when there are none. */
-  alarms: z.array(z.enum(['black', 'frozen', 'silent'])).optional()
+  alarms: z.array(z.enum(['black', 'frozen', 'silent'])).optional(),
+  /** Selected input and readiness of both paths, even when a source is held manually. */
+  selection: z
+    .object({
+      label: z.string().optional(),
+      active: z.enum(['main', 'backup']),
+      mode: z.enum(['auto', 'main', 'backup']),
+      mainReady: z.boolean(),
+      backupReady: z.boolean()
+    })
+    .optional()
 })
 export type NodeHealth = z.infer<typeof NodeHealthSchema>
 
@@ -94,6 +108,50 @@ export type IngestInfo = z.infer<typeof IngestInfoSchema>
 export const EngineStatusSchema = z.enum(['idle', 'applying', 'running', 'stopping'])
 export type EngineStatus = z.infer<typeof EngineStatusSchema>
 
+/** Health at Coil's side of the connection. Only a receiver can confirm actual delivery. */
+export const OutputHealthSchema = z.object({
+  nodeId: NodeIdSchema,
+  label: z.string(),
+  kind: z.enum(['send', 'listener', 'record']),
+  state: z.enum([
+    'held',
+    'disabled',
+    'waiting',
+    'starting',
+    'retrying',
+    'stalled',
+    'fallback',
+    'backup',
+    'sourceFault',
+    'impaired',
+    'running',
+    'unknown'
+  ]),
+  backupSource: z.boolean(),
+  backupServer: z.boolean()
+})
+export type OutputHealth = z.infer<typeof OutputHealthSchema>
+
+export const IncidentSchema = z.object({
+  at: z.number(),
+  severity: z.enum(['info', 'warning', 'error']),
+  kind: z.enum([
+    'pipeline',
+    'storage',
+    'worker',
+    'hub',
+    'signal',
+    'alarm',
+    'switch',
+    'destination',
+    'overload'
+  ]),
+  message: z.string(),
+  workerId: z.string().optional(),
+  nodeIds: z.array(z.string()).optional()
+})
+export type Incident = z.infer<typeof IncidentSchema>
+
 export const EngineSnapshotSchema = z.object({
   /** Increases on every change; lets a client discard stale updates. */
   revision: z.number(),
@@ -101,6 +159,10 @@ export const EngineSnapshotSchema = z.object({
   docId: z.string().optional(),
   /** True while outputs are held: none starts until it is started by itself, or all are released. */
   outputsHeld: z.boolean().optional(),
+  /** Derived from the last successfully applied pipeline, independent of the editor canvas. */
+  outputs: z.array(OutputHealthSchema).optional(),
+  /** Recent operator actions and incidents, oldest first, including across renderer reloads. */
+  incidents: z.array(IncidentSchema).max(64).optional(),
   hub: WorkerSnapshotSchema.optional(),
   workers: z.array(WorkerSnapshotSchema),
   nodes: z.record(z.string(), NodeHealthSchema),

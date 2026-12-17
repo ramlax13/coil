@@ -41,7 +41,7 @@ describe('an output that receivers call in to', () => {
     const users = setup.global.authInternalUsers as User[]
     expect(users.find((u) => u.user === 'feed')).toEqual({
       user: 'feed',
-      pass: 'let-me-in',
+      pass: expect.stringMatching(/^sha256:/) as unknown,
       ips: [],
       permissions: [{ action: 'read', path: 'stage/enc' }]
     })

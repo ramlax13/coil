@@ -8,6 +8,7 @@ import type {
   EngineEvent,
   EngineSnapshot,
   EngineStatus,
+  Incident,
   HubPathPlan,
   LogLine,
   NodeHealth,
@@ -24,16 +25,26 @@ import type {
 import { defaultStateDir, resolveBinaries } from './binaries'
 import type { BinaryPaths } from './binaries'
 import { listCaptureDevices } from './devices'
+import { deliveryOf } from './delivery'
 import { compile, hashOf } from './compiler/compile'
-import { describeSwitch, initialSwitch, stepSwitch, SWITCH_MESSAGES, useBackupDestination } from './failover'
-import type { SwitchState } from './failover'
-import { buildHubSetup, listenerKeyOf } from './hub/config'
+import {
+  checkStandby,
+  describeSwitch,
+  initialSwitch,
+  stepSwitch,
+  SWITCH_MESSAGES,
+  useBackupDestination
+} from './failover'
+import type { StandbyCheck, SwitchState } from './failover'
+import { buildHubSetup, listenerKeyOf, ingestAddress, listenerAddress } from './hub/config'
 import type { HubRuntime, HubSetup } from './hub/config'
+import { observeFlow, signalOf } from './hub/flow'
+import type { PathFlow } from './hub/flow'
 import { HubManager } from './hub/manager'
 import { freeTcpPort, freeUdpPort } from './hub/ports'
 import { ensureSlate, slateFileName } from './hub/slate'
-import { activeAlarms, alarmName, describeAlarms, parseAlarmLine } from './monitor/alarms'
-import type { AlarmKind } from './monitor/alarms'
+import { activeAlarms, alarmName, BlackHold, describeAlarms, parseAlarmLine } from './monitor/alarms'
+import type { AlarmChange, AlarmKind, AlarmReset } from './monitor/alarms'
 import { MonitorManager } from './monitor/monitor'
 import type { MonitorTimings, PreviewTarget } from './monitor/monitor'
 import {
@@ -45,7 +56,7 @@ import {
   secretsUsedBy,
   secretsUsedByPlan
 } from './plan/resolve'
-import { preflight } from './preflight'
+import { preflight, udpBinding, probeFfmpeg } from './preflight'
 import { ffprobeBeside, parseProbe, probeArgs, runProbe } from './probe'
 import { diffPlans } from './reconciler/diff'
 import type { IdentifiedPlan } from './reconciler/diff'
@@ -53,6 +64,7 @@ import { canSwitch, offNodes, RUN_EVERYTHING, softenOff, switchBlocks, withoutOf
 import type { OffReason, RunState } from './run'
 import { ChildRegistry, reapOrphans, systemInspector } from './supervisor/orphans'
 import type { ProcessInspector } from './supervisor/orphans'
+import { claimStateDir } from './supervisor/ownership'
 import { spawnProcess } from './supervisor/process'
 import type { SpawnFn } from './supervisor/process'
 import { Worker } from './supervisor/worker'
@@ -82,6 +94,8 @@ export interface EngineOptions {
   timings?: Partial<WorkerTimings>
   monitorTimings?: Partial<MonitorTimings>
   hubPollIntervalMs?: number
+  /** Refuse an apply if the desired hub setup cannot be confirmed within this time. Default 15 s. */
+  hubReadyTimeoutMs?: number
   /** Write per-worker log files under the state dir. Default true. */
   logFiles?: boolean
   /** How long a source may take to say what it holds before the probe gives up. Default 15 s. */
@@ -106,6 +120,10 @@ export interface ApplyResult {
 /** A probe reads a source, never the hub, so its arguments hold no hub address to fill in. */
 const NO_HUB = { ports: { rtsp: 0, rtmp: 0, srt: 0 }, user: '', pass: '' }
 
+// Keep a stalled network socket from freezing the outgoing program until the transport times out.
+// This only parks readers of source paths with keep-alive, never a direct copy or an output.
+const SOURCE_STALL_MS = 1500
+
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 
 /**
@@ -117,6 +135,7 @@ const digest = (value: string): string => createHash('sha256').update(value).dig
 export class Engine {
   private readonly stateDir: string
   private readonly binaries: BinaryPaths
+  private enhancedRtmp = true
   private readonly spawn: SpawnFn
   private readonly redactor = new Redactor()
   private readonly logs: LogBook
@@ -144,10 +163,22 @@ export class Engine {
   private emitScheduled = false
   private queue: Promise<unknown> = Promise.resolve()
   private initialized: Promise<number> | null = null
-  private pathBytes = new Map<string, { at: number; bytes: number; kbps: number }>()
+  private releaseStateDir?: () => Promise<void>
+  private shutdownTask?: Promise<void>
+  private registryUnavailable = false
+  private readonly unavailableLogs = new Set<string>()
+  private readonly incidents: Incident[] = []
+  private lastMediaPoll: number | undefined
+  private pathBytes = new Map<string, PathFlow>()
+  private readonly upstream = new Map<string, string>()
+  private readonly stalledInputs = new Set<string>()
+  private readonly lostFeeds = new Set<string>()
+  private hubInterrupted = false
+  private lastStatsAt = 0
   private readonly probes = new Set<ChildProcess>()
   /** Where each Backup switch is. Kept across applies, so an unrelated edit does not reset a switch. */
   private readonly switchStates = new Map<string, SwitchState>()
+  private readonly standbyChecks = new Map<string, StandbyCheck>()
   /** Faults each Stream alarm worker currently sees. */
   private readonly alarms = new Map<string, Set<AlarmKind>>()
   /** Of those, the ones the user has been told about and not yet told are over. */
@@ -162,10 +193,35 @@ export class Engine {
     this.stateDir = opts.stateDir ?? defaultStateDir()
     this.binaries = resolveBinaries(opts.binaries)
     this.spawn = opts.spawn ?? spawnProcess
-    this.registry = new ChildRegistry(join(this.stateDir, 'children.json'))
+    this.registry = new ChildRegistry(join(this.stateDir, 'children.json'), (ok) => {
+      this.registryUnavailable = !ok
+      this.alert(
+        ok ? 'info' : 'error',
+        ok ? 'Process tracking restored.' : REGISTRY_FAILURE,
+        undefined,
+        undefined,
+        'storage'
+      )
+      this.changed()
+    })
     this.logs = new LogBook(
       this.redactor,
-      opts.logFiles === false ? {} : { dir: join(this.stateDir, 'logs') },
+      opts.logFiles === false
+        ? {}
+        : {
+            dir: join(this.stateDir, 'logs'),
+            onFileStatus: (id, ok) => {
+              if (ok) this.unavailableLogs.delete(id)
+              else this.unavailableLogs.add(id)
+              this.alert(
+                ok ? 'info' : 'warning',
+                ok ? 'Log writes resumed.' : LOG_FAILURE,
+                id,
+                undefined,
+                'storage'
+              )
+            }
+          },
       (log) => this.send({ type: 'log', log })
     )
     this.monitors = new MonitorManager({
@@ -192,15 +248,39 @@ export class Engine {
 
   /** Clean up after a previous run that died without stopping its children. Safe to call more than once. */
   init(): Promise<number> {
-    this.initialized ??= reapOrphans(
-      join(this.stateDir, 'children.json'),
-      this.opts.inspector ?? systemInspector
-    ).then((killed) => {
+    if (this.shutdownTask) return Promise.reject(new Error('This engine has shut down.'))
+    this.initialized ??= this.initialize().catch((err: unknown) => {
+      this.initialized = null
+      throw err
+    })
+    return this.initialized
+  }
+
+  private async initialize(): Promise<number> {
+    const release = await claimStateDir(this.stateDir)
+    try {
+      const killed = await reapOrphans(
+        join(this.stateDir, 'children.json'),
+        this.opts.inspector ?? systemInspector
+      )
+      this.releaseStateDir = release
       if (killed.length > 0)
         this.logs.write('engine', 'engine', `cleaned up ${killed.length} process(es) left by a previous run`)
       return killed.length
-    })
-    return this.initialized
+    } catch (err) {
+      await release()
+      throw err
+    }
+  }
+
+  private async detectRtmp(): Promise<void> {
+    if (!this.binaries.ffmpeg) return
+    // Cached alongside the other build capabilities. Preflight supplies the diagnostic on failure.
+    try {
+      this.enhancedRtmp = (await probeFfmpeg(this.binaries.ffmpeg)).enhancedRtmp
+    } catch {
+      /* reported by preflight */
+    }
   }
 
   /** Dry run: compile a document and report what applying it would change. Starts and stops nothing. */
@@ -210,7 +290,7 @@ export class Engine {
       return { plan: { hubPaths: [], workers: [], diagnostics: [] }, diagnostics: parsed.diagnostics }
     // Blocks that are switched off stay off across an edit, so they are no part of what it changes.
     const off = offNodes(parsed.doc, this.run)
-    const plan = compile(parsed.doc, { held: new Set(off.keys()) })
+    const plan = compile(parsed.doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
     if (hasErrors(plan.diagnostics)) return { plan, diagnostics: plan.diagnostics }
     try {
       const running = withoutOff(plan, off)
@@ -239,7 +319,8 @@ export class Engine {
     const parsed = parseDoc(rawDoc)
     if (!parsed.ok) return parsed.diagnostics
     const off = offNodes(parsed.doc, this.current ? this.run : { outputs, overrides: new Map() })
-    const plan = compile(parsed.doc, { held: new Set(off.keys()) })
+    await this.detectRtmp()
+    const plan = compile(parsed.doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
     if (hasErrors(plan.diagnostics)) return plan.diagnostics
     return [
       ...plan.diagnostics,
@@ -262,14 +343,23 @@ export class Engine {
     opts: { outputs?: RunState['outputs'] } = {}
   ): Promise<ApplyResult> {
     return this.exclusive(async () => {
-      await this.init()
+      try {
+        await this.init()
+      } catch (err) {
+        return this.reject([
+          {
+            severity: 'error',
+            code: 'engine.stateUnavailable',
+            message: err instanceof Error ? err.message : 'Could not open the engine state directory.'
+          }
+        ])
+      }
       const parsed = parseDoc(rawDoc)
       if (!parsed.ok) return this.reject(parsed.diagnostics)
       const run: RunState = this.current
         ? switchBlocks(parsed.doc, this.run, {})
         : { outputs: opts.outputs ?? 'run', overrides: new Map() }
-      this.names = new Map(parsed.doc.nodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : [])))
-      return this.converge(parsed.doc, secrets, run, true)
+      return this.converge(parsed.doc, { ...secrets }, run, true)
     })
   }
 
@@ -308,7 +398,10 @@ export class Engine {
       const kept = Object.fromEntries(Object.entries(this.secrets).filter(([id]) => inUse.has(id)))
       const use = { ...secrets, ...kept }
       let next = switchBlocks(doc, this.run, change)
-      let result = await this.converge(doc, use, next, false)
+      // Stopping cannot introduce a new source or destination. A missing file or disconnected
+      // device elsewhere must not block an operator from taking an output off air.
+      const stopOnly = !!change.off?.length && !change.on?.length && !change.allOutputs
+      let result = await this.converge(doc, use, next, false, stopOnly)
       if (!change.allOutputs) return result
 
       // One unfinished destination must not keep the finished ones from going out. Whatever stands
@@ -344,29 +437,55 @@ export class Engine {
     doc: PipelineDoc,
     secrets: Secrets,
     run: RunState,
-    record: boolean
+    record: boolean,
+    stopOnly = false
   ): Promise<ApplyResult> {
     const refuse = (found: Diagnostic[]): ApplyResult =>
       record ? this.reject(found) : { ok: false, diagnostics: found }
     const off = offNodes(doc, run)
-    const plan = compile(doc, { held: new Set(off.keys()) })
+    if (!stopOnly) await this.detectRtmp()
+    const plan = compile(doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
     const diagnostics = [...plan.diagnostics]
-    if (!hasErrors(diagnostics))
+    if (!hasErrors(diagnostics) && !stopOnly)
       diagnostics.push(...softenOff(await preflight(doc, plan, this.preflightContext(secrets)), off))
     if (hasErrors(diagnostics)) return refuse(diagnostics)
 
     const running = withoutOff(plan, off)
-    this.runtime ??= await allocateRuntime()
-    const setup = this.buildSetup(running, secrets, this.runtime)
-    const desired = this.identify(running, secrets, setup)
-    const diff = diffPlans(this.current, desired)
-
     if (record) this.diagnostics = diagnostics
+    const starting = !this.current
     this.setStatus('applying')
     try {
-      await this.reconcile(doc, running, secrets, setup, desired, diff, { full: plan, run, off })
+      this.runtime ??= await allocateRuntime()
+      const setup = this.buildSetup(running, secrets, this.runtime)
+      const desired = this.identify(running, secrets, setup)
+      const diff = diffPlans(this.current, desired)
+      await this.reconcile(doc, running, secrets, setup, desired, diff, {
+        full: plan,
+        run,
+        off,
+        record,
+        stopOnly
+      })
+      this.setStatus('running')
+      if (starting)
+        this.note(run.outputs === 'hold' ? 'Started in preview with outputs held.' : 'Pipeline started.')
+      else if (record) this.note('Pipeline changes applied.')
+      else
+        for (const action of ['stop', 'start'] as const) {
+          for (const w of diff[action])
+            this.note(
+              `${this.nameOf(w.nodeIds.at(-1) ?? w.id)} ${action === 'stop' ? 'stopped by operator' : 'started by operator'}.`,
+              w.id,
+              w.nodeIds
+            )
+        }
+      return { ok: true, diagnostics, diff }
     } catch (err) {
-      // Leave whatever is still running to its supervisors and report why the change did not complete.
+      if (!this.current) {
+        await this.hub?.stop()
+        this.hub = null
+        this.runtime = null
+      }
       this.setStatus(this.current ? 'running' : 'idle')
       return refuse([
         ...diagnostics,
@@ -377,8 +496,6 @@ export class Engine {
         }
       ])
     }
-    this.setStatus('running')
-    return { ok: true, diagnostics, diff }
   }
 
   private async reconcile(
@@ -388,29 +505,58 @@ export class Engine {
     setup: HubSetup,
     desired: IdentifiedPlan,
     diff: PlanDiff,
-    state: { full: RunPlan; run: RunState; off: ReadonlyMap<string, OffReason> }
+    state: {
+      full: RunPlan
+      run: RunState
+      off: ReadonlyMap<string, OffReason>
+      record: boolean
+      stopOnly: boolean
+    }
   ): Promise<void> {
     // A password inside a URL is percent-encoded there, and ffmpeg echoes URLs: mask that form too.
-    const values = Object.values(secrets)
-    this.redactor.setSecrets([...values, ...values.map(encodeURIComponent), setup.endpoints.pass])
-    await Promise.all(
-      plan.hubPaths
-        .filter((p) => p.slate)
-        .map((p) => ensureSlate(p.slate!, this.slateDir, this.binaries.ffmpeg!))
-    )
+    // Old workers can still emit the previous key as they stop. A failed slate render must not
+    // unmask the show still on air. Keep both sets until the whole edit has settled.
+    this.redactor.setCredentials([
+      ...Object.values(this.secrets),
+      ...Object.values(secrets),
+      setup.endpoints.pass
+    ])
+    if (!state.stopOnly)
+      await Promise.all(
+        plan.hubPaths
+          .filter((p) => p.slate)
+          .map((p) => ensureSlate(p.slate!, this.slateDir, this.binaries.ffmpeg!))
+      )
 
-    // Stop what is going away or changing, reconfigure the hub, then start what is new or changed.
+    // Keep the current workers and applied state intact until the hub accepts the new setup.
+    // A timeout must never turn a non-serving hub into a successful Start.
+    this.hub ??= this.createHub()
+    const unchanged =
+      this.setup &&
+      this.setup.apiPort === setup.apiPort &&
+      hashOf([this.setup.global, this.setup.paths]) === hashOf([setup.global, setup.paths])
+    if (!unchanged) await this.hub.apply(setup)
+    if (
+      !(state.stopOnly && unchanged) &&
+      !(await this.hub.whenReady(this.opts.hubReadyTimeoutMs ?? 15_000))
+    ) {
+      if (this.setup) await this.hub.apply(this.setup)
+      throw new Error(
+        'The media hub did not confirm the requested settings. Check its log and listener ports.'
+      )
+    }
     await this.stopWorkers([...diff.stop, ...diff.restart].map((w) => w.id))
     this.doc = doc
+    if (state.record)
+      this.names = new Map(doc.nodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : [])))
     this.secrets = secrets
     this.setup = setup
     this.current = desired
     this.full = state.full
     this.run = state.run
     this.off = state.off
-    this.hub ??= this.createHub()
-    await this.hub.apply(setup)
-    await this.hub.whenReady(15_000)
+    // Set manual switch positions before first spawn. A held backup must never start on main.
+    this.evaluateSwitches(performance.now())
     const toStart = new Set([...diff.start, ...diff.restart].map((w) => w.id))
     for (const w of plan.workers) {
       if (!toStart.has(w.id)) continue
@@ -419,6 +565,7 @@ export class Engine {
       worker.start()
     }
     // A preview may be open on a block this change added, removed or moved to another stream.
+    this.redactor.setCredentials([...Object.values(secrets), setup.endpoints.pass])
     this.monitors.refresh()
   }
 
@@ -438,30 +585,49 @@ export class Engine {
       this.off = new Map()
       this.setup = null
       this.doc = null
+      this.runtime = null
+      this.secrets = {}
+      this.redactor.setSecrets([])
       this.pathBytes.clear()
+      this.upstream.clear()
+      this.stalledInputs.clear()
       this.switchStates.clear()
+      this.standbyChecks.clear()
       this.switched.clear()
       this.onBackupDestination.clear()
       this.alarms.clear()
       this.alarmsTold.clear()
+      this.lastMediaPoll = undefined
+      this.lostFeeds.clear()
+      this.hubInterrupted = false
       this.setStatus('idle')
+      this.note('Pipeline stopped.')
       this.monitors.refresh()
     })
   }
 
   /** Stop everything and release resources. The engine cannot be used afterwards. */
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    this.shutdownTask ??= this.close()
+    return this.shutdownTask
+  }
+
+  private async close(): Promise<void> {
+    await this.initialized?.catch(() => {})
     for (const probe of this.probes) probe.kill('SIGKILL')
     await this.monitors.close()
     await this.stop()
     process.off('exit', this.killOnExit)
     await this.logs.close()
+    await this.releaseStateDir?.()
   }
 
   /** Restart one worker now, skipping backoff. */
   restartWorker(id: string): boolean {
+    if (this.status !== 'running') return false
     const worker = this.workers.get(id)
     if (!worker) return false
+    this.note('Operator requested a restart.', id, worker.snapshot().nodeIds)
     worker.restartNow()
     return true
   }
@@ -519,8 +685,7 @@ export class Engine {
     }
     // ffprobe echoes addresses in its errors, so what it says is masked like any log line.
     const redactor = new Redactor()
-    const values = Object.values(secrets)
-    redactor.setSecrets([...values, ...values.map(encodeURIComponent)])
+    redactor.setCredentials(Object.values(secrets))
 
     const run = runProbe(ffprobeBeside(ffmpeg), probeArgs(input), this.opts.probeTimeoutMs ?? 15_000)
     this.probes.add(run.child)
@@ -557,6 +722,23 @@ export class Engine {
     return this.current?.plan.hubPaths.find((p) => p.nodeId === nodeId)?.ingest?.key.$secret
   }
 
+  /** Return only an address for an active block, using its applied key. A vault edit is pending
+   * until Apply. Keep this separate from snapshots, logs and command previews. */
+  activeIngestAddress(nodeId: string, lanHost: () => string) {
+    const info = this.setup?.ingests.find((i) => i.nodeId === nodeId)
+    const id = this.ingestKeyId(nodeId)
+    const key = id ? this.secrets[id] : undefined
+    return info && key ? ingestAddress(info, info.exposure === 'lan' ? lanHost() : '127.0.0.1', key) : null
+  }
+
+  activeListenerAddress(nodeId: string, lanHost: () => string) {
+    const info = this.listenerInfo(nodeId)
+    const key = info ? this.secrets[info.keyId] : undefined
+    if (!info || !key) return null
+    const host = info.exposure === 'lan' ? lanHost() : '127.0.0.1'
+    return { url: listenerAddress({ nodeId, port: info.port }, info.path, host, key) }
+  }
+
   /** The commands a plan would run, with secrets and credentials masked. */
   describeCommands(plan: RunPlan): { id: string; label: string; command: string[] }[] {
     return plan.workers.map((w) => ({
@@ -579,7 +761,31 @@ export class Engine {
       workers,
       nodes: this.nodeHealth(workers),
       ingests: this.setup?.ingests ?? [],
-      diagnostics: this.diagnostics
+      incidents: [...this.incidents],
+      diagnostics: [
+        ...this.diagnostics,
+        ...(this.registryUnavailable
+          ? [{ severity: 'warning' as const, code: 'engine.registryUnavailable', message: REGISTRY_FAILURE }]
+          : []),
+        ...(this.unavailableLogs.size
+          ? [{ severity: 'warning' as const, code: 'engine.logsUnavailable', message: LOG_FAILURE }]
+          : [])
+      ]
+    }
+    if (this.doc && this.current) {
+      snapshot.outputs = deliveryOf({
+        doc: this.doc,
+        plan: this.current.plan,
+        nodes: snapshot.nodes,
+        flows: this.pathBytes,
+        fresh:
+          !!this.hub?.ready &&
+          this.lastMediaPoll !== undefined &&
+          performance.now() - this.lastMediaPoll < Math.max(3000, 3 * (this.opts.hubPollIntervalMs ?? 250)),
+        backupSwitch: (id) => this.switchStates.get(id)?.active === 'backup',
+        backupServers: this.onBackupDestination,
+        sourceQuietMs: SOURCE_STALL_MS
+      })
     }
     if (this.doc) snapshot.docId = this.doc.id
     if (this.current && this.run.outputs === 'hold') snapshot.outputsHeld = true
@@ -598,7 +804,13 @@ export class Engine {
     const held = this.setup
       ? { rtmp: this.setup.endpoints.ports.rtmp, srt: this.setup.endpoints.ports.srt }
       : {}
-    return { binaries: this.binaries, secrets, heldPorts: held }
+    const heldUdp = new Set<string>()
+    for (const node of this.doc?.nodes ?? []) {
+      if (!this.workers.get(`source:${node.id}`)?.pid) continue
+      const binding = udpBinding(node)
+      if (binding) heldUdp.add(`${binding.host}:${binding.port}`)
+    }
+    return { binaries: this.binaries, secrets, heldPorts: held, heldUdp }
   }
 
   /**
@@ -621,7 +833,7 @@ export class Engine {
     path ??= plan.hubPaths.find((p) => p.serve?.some((s) => s.nodeId === nodeId))
     if (!path) {
       const worker = plan.workers.find((w) => w.nodeIds.includes(nodeId))
-      const name = worker?.kind === 'egress' ? worker.reads : worker?.writes
+      const name = worker?.kind === 'egress' ? this.readsNow(worker) : worker?.writes
       path = plan.hubPaths.find((p) => p.name === name)
     }
     if (!path) return null
@@ -676,7 +888,12 @@ export class Engine {
     }
     const pathHashes: Record<string, string> = {}
     for (const p of plan.hubPaths) pathHashes[p.name] = hashOf(setup.paths[p.name])
-    return { plan, workerHashes, pathHashes, listenerKey: listenerKeyOf(setup) }
+    const accessHashes = new Map<string, string>()
+    for (const p of plan.hubPaths) {
+      if (p.ingest) accessHashes.set(p.nodeId, digest(secrets[p.ingest.key.$secret] ?? ''))
+      for (const s of p.serve ?? []) accessHashes.set(s.nodeId, digest(secrets[s.key.$secret] ?? ''))
+    }
+    return { plan, workerHashes, pathHashes, accessHashes, listenerKey: listenerKeyOf(setup) }
   }
 
   private createHub(): HubManager {
@@ -684,19 +901,25 @@ export class Engine {
     return new HubManager({
       binary,
       dir: join(this.stateDir, 'hub'),
+      redact: (line) => this.redactor.redact(line),
       spawn: this.spawn,
-      ...(this.opts.hubPollIntervalMs !== undefined ? { pollIntervalMs: this.opts.hubPollIntervalMs } : {}),
+      pollIntervalMs: this.opts.hubPollIntervalMs ?? 250,
       ...(this.opts.timings ? { timings: this.opts.timings } : {}),
       onChange: () => this.changed(),
       onLog: (stream, line) => this.logs.write('hub', stream, line),
-      onPoll: () => this.onHubPoll(),
+      onPoll: (fresh) => this.onHubPoll(fresh),
       onSpawn: (pid) => this.registry.add({ pid, startedAt: Date.now(), binary }),
       onExit: (pid, exit) => {
         if (pid !== undefined) this.registry.remove(pid)
+        this.pathBytes.clear()
+        this.stalledInputs.clear()
         if (exit.reason !== 'stopped') {
+          this.hubInterrupted = true
           this.alert(
             'error',
-            'The media hub stopped unexpectedly and is being restarted; all streams will reconnect',
+            'The media hub stopped unexpectedly. All streams will reconnect as it restarts.',
+            'hub',
+            undefined,
             'hub'
           )
         }
@@ -720,6 +943,8 @@ export class Engine {
       return { ...resolved, backup }
     }
     this.logs.write(w.id, 'engine', `ffmpeg ${[...FFMPEG_PREFIX, ...resolve().redacted].join(' ')}`)
+    let previous: WorkerSnapshot['state'] = 'stopped'
+    const black = w.alarmTiming && new BlackHold(w.alarmTiming)
     return new Worker({
       id: w.id,
       kind: w.kind,
@@ -738,7 +963,8 @@ export class Engine {
               ? `${this.titleOf(w)}: the main server could not be reached; trying the backup server`
               : `${this.titleOf(w)}: trying the main server again`,
             w.id,
-            w.nodeIds
+            w.nodeIds,
+            'destination'
           )
         }
         return [...FFMPEG_PREFIX, ...argv]
@@ -746,18 +972,40 @@ export class Engine {
       restart: w.restart,
       health: 'progress',
       quitInput: 'q',
+      redact: (line) => this.redactor.redact(line),
       gate: () => this.gate(w),
       spawn: this.spawn,
       ...(this.opts.timings ? { timings: this.opts.timings } : {}),
-      onChange: () => this.changed(),
+      onChange: (s) => {
+        if (s.state === 'degraded' && previous !== 'degraded')
+          this.alert(
+            'warning',
+            `${this.titleOf(w)} is falling behind real time. Check the speed and load.`,
+            w.id,
+            w.nodeIds,
+            'overload'
+          )
+        else if (s.state === 'running' && previous === 'degraded')
+          this.alert('info', `${this.titleOf(w)} is keeping up again.`, w.id, w.nodeIds, 'overload')
+        else if (s.state === 'running' && previous === 'starting' && s.restarts)
+          this.note(`${this.titleOf(w)} resumed after restart.`, w.id, w.nodeIds, 'worker')
+        previous = s.state
+        this.changed()
+      },
       onLog: (stream, line) => {
         this.logs.write(w.id, stream, line)
-        if (w.watch && stream === 'stderr') this.noteAlarm(w, line)
+        if (!w.watch || stream !== 'stderr') return
+        const change = parseAlarmLine(line)
+        if (change) this.noteAlarm(w, black ? black.read(change, performance.now()) : change)
+      },
+      onAdvance: (now) => {
+        if (black) this.noteAlarm(w, black.advance(now))
       },
       onSpawn: (pid) => this.registry.add({ pid, startedAt: Date.now(), binary: ffmpeg }),
       onExit: (pid, exit) => {
         if (pid !== undefined) this.registry.remove(pid)
         // A watcher that has ended sees nothing; the next one starts with a clean sheet.
+        black?.reset()
         this.alarmsTold.delete(w.id)
         if (this.alarms.delete(w.id)) this.changed()
         if (exit.reason === 'stopped') return
@@ -771,7 +1019,8 @@ export class Engine {
             'warning',
             `${this.titleOf(w)} stopped (${this.redactor.redact(detail)})`,
             w.id,
-            w.nodeIds
+            w.nodeIds,
+            'worker'
           )
         }
       }
@@ -783,6 +1032,10 @@ export class Engine {
     if (!this.hub?.ready) return 'the media hub'
     const reads = this.readsNow(w)
     if (!reads) return null
+    const standby = w.watch && this.current?.plan.switches?.find((s) => s.standby?.watcher === w.id)
+    if (standby && !this.switchInputs(standby).backup.flowing) return 'a live standby source'
+    if (w.kind === 'encode' && this.stalledInputs.has(reads))
+      return 'media to resume upstream · sending fallback'
     if (this.hub.pathState(reads)?.online) return null
     const path = this.current?.plan.hubPaths.find((p) => p.name === reads)
     // Asked to go out ahead of the show: the path's fallback is there to be read from the start.
@@ -791,9 +1044,8 @@ export class Engine {
     return path?.kind === 'stage' ? 'the encoder block upstream' : 'the source upstream'
   }
 
-  /** Read one line of a Stream alarm's log; raise or clear the fault it speaks of, and say so. */
-  private noteAlarm(w: WorkerPlan, line: string): void {
-    const change = parseAlarmLine(line)
+  /** Update the operator and any switch that uses this detector. */
+  private noteAlarm(w: WorkerPlan, change: AlarmChange | AlarmReset | null): void {
     if (!change) return
     const seen = this.alarms.get(w.id) ?? new Set<AlarmKind>()
     if ('reset' in change) {
@@ -824,12 +1076,24 @@ export class Engine {
     for (const kind of [...told]) {
       if (seen.has(kind)) continue
       told.delete(kind)
-      this.alert('info', `Stream alarm ${this.nameOf(nodeId)}: ${alarmName(kind)} is over`, w.id, w.nodeIds)
+      this.alert(
+        'info',
+        `Stream alarm ${this.nameOf(nodeId)}: ${alarmName(kind)} is over`,
+        w.id,
+        w.nodeIds,
+        'alarm'
+      )
     }
     for (const kind of activeAlarms(seen)) {
       if (told.has(kind)) continue
       told.add(kind)
-      this.alert('warning', `Stream alarm ${this.nameOf(nodeId)}: ${alarmName(kind)}`, w.id, w.nodeIds)
+      this.alert(
+        'warning',
+        `Stream alarm ${this.nameOf(nodeId)}: ${alarmName(kind)}`,
+        w.id,
+        w.nodeIds,
+        'alarm'
+      )
     }
     this.changed()
   }
@@ -862,16 +1126,67 @@ export class Engine {
     for (const id of [...this.switchStates.keys()]) {
       if (!switches.some((s) => s.nodeId === id)) this.switchStates.delete(id)
     }
+    for (const id of this.standbyChecks.keys()) {
+      if (!switches.some((s) => s.nodeId === id && s.standby)) this.standbyChecks.delete(id)
+    }
     if (!plan || !this.hub?.ready) return
     for (const sw of switches) {
       // A main source that is connected but black, frozen or silent is no better than one that is gone.
       // Its watcher has already waited out the fault's own time, so the switch does not wait again.
-      const fault = this.mainFault(sw)
+      const { main, backup, fault, backupFault } = this.switchInputs(sw)
+      const previous = this.switchStates.get(sw.nodeId) ?? initialSwitch(now)
+      let usable = backup.flowing
+      if (sw.standby) {
+        const prior = this.standbyChecks.get(sw.nodeId)
+        const detector = this.workers.get(sw.standby.watcher)
+        if (!backup.flowing && prior?.state !== 'offline' && detector?.pid !== undefined) {
+          // A detector reading an always-available path would otherwise judge the slate and
+          // carry samples from the old sender across a disconnect.
+          this.switched.add(sw.standby.watcher)
+          detector.restartNow()
+        }
+        const check = checkStandby(
+          prior,
+          backup.flowing,
+          !!backupFault,
+          detector?.snapshot(),
+          now,
+          sw.standby.checkSec
+        )
+        this.standbyChecks.set(sw.nodeId, check)
+        if (check.state !== prior?.state) {
+          if (check.state === 'fault')
+            this.alert(
+              'warning',
+              `Backup switch ${this.nameOf(sw.nodeId)} detected a standby fault (${backupFault})`,
+              sw.standby.watcher,
+              [sw.nodeId],
+              'alarm'
+            )
+          else if (check.state === 'ready')
+            this.note(
+              `Backup switch ${this.nameOf(sw.nodeId)} verified the standby picture and sound.`,
+              sw.standby.watcher,
+              [sw.nodeId],
+              'alarm'
+            )
+          this.changed()
+        }
+        // A failed detector blocks a new automatic take. Losing the detector alone must not
+        // cut away from an active feed or bypass the main source's return hold.
+        usable = check.state === 'ready' || (previous.active === 'backup' && check.state === 'checking')
+      }
+      // A transport timeout can arrive many seconds after the last packet. The configured
+      // wait is for the loss itself, never a second wait after the transport notices it.
+      const observed =
+        previous.active === 'main' && !main.flowing && previous.mainLostAt === undefined
+          ? { ...previous, mainLostAt: now - main.quietMs }
+          : previous
       const { state, switched } = stepSwitch(
-        this.switchStates.get(sw.nodeId) ?? initialSwitch(now),
+        observed,
         fault ? { ...sw, switchAfterSec: 0 } : sw,
-        this.hub.pathState(sw.main)?.online === true && !fault,
-        this.hub.pathState(sw.backup)?.online === true,
+        main.flowing && !fault,
+        usable,
         now
       )
       this.switchStates.set(sw.nodeId, state)
@@ -881,7 +1196,8 @@ export class Engine {
         this.logs.write(w.id, 'engine', `switch ${sw.nodeId}: now reading ${sw[state.active]}`)
         const worker = this.workers.get(w.id)
         if (worker?.pid !== undefined) this.switched.add(w.id)
-        worker?.restartNow()
+        if (worker?.currentState === 'waiting') worker.poke()
+        else worker?.restartNow()
       }
       this.alert(
         switched === 'main-lost' || switched === 'backup-lost' ? 'warning' : 'info',
@@ -889,27 +1205,49 @@ export class Engine {
           ? `Backup switch ${this.nameOf(sw.nodeId)}: the main source has a fault (${fault}); now using the backup`
           : `Backup switch ${this.nameOf(sw.nodeId)}: ${SWITCH_MESSAGES[switched]}`,
         undefined,
-        [sw.nodeId]
+        [sw.nodeId],
+        'switch'
       )
       this.changed()
     }
   }
 
-  /** What a switch's watcher currently finds wrong with its main source, in words, if anything. */
-  private mainFault(sw: SwitchPlan): string | undefined {
+  /** Use the same evidence for the decision and for the operator's display. */
+  private switchInputs(sw: SwitchPlan) {
+    const hold = sw.switchAfterSec * 1000
+    const availableMs = Math.min(hold, SOURCE_STALL_MS)
+    const main = signalOf(sw.main, this.pathBytes, this.upstream, availableMs)
+    const backup = signalOf(sw.backup, this.pathBytes, this.upstream, availableMs)
     const seen = sw.watcher ? this.alarms.get(sw.watcher) : undefined
-    return seen && seen.size > 0 ? describeAlarms(seen).toLowerCase() : undefined
+    const fault = seen && seen.size > 0 ? describeAlarms(seen).toLowerCase() : undefined
+    const standby = sw.standby ? this.alarms.get(sw.standby.watcher) : undefined
+    const backupFault = standby?.size ? describeAlarms(standby).toLowerCase() : undefined
+    return { main, backup, fault, backupFault }
   }
 
   private switchHealth(sw: SwitchPlan, now: number): NodeHealth {
     if (!this.hub?.ready) return { nodeId: sw.nodeId, state: 'waiting', detail: 'Waiting for the media hub' }
     const state = this.switchStates.get(sw.nodeId) ?? initialSwitch(now)
-    const fault = this.mainFault(sw)
-    const mainOnline = this.hub.pathState(sw.main)?.online === true && !fault
-    const backupOnline = this.hub.pathState(sw.backup)?.online === true
+    const { main, backup, fault, backupFault } = this.switchInputs(sw)
+    const mainOnline = main.flowing && !fault
+    const backupOnline =
+      backup.flowing && !backupFault && (!sw.standby || this.standbyChecks.get(sw.nodeId)?.state === 'ready')
+    const backupIssue =
+      !backup.flowing || backupOnline
+        ? undefined
+        : backupFault
+          ? `Backup has a fault (${backupFault})`
+          : 'Checking backup picture and sound'
     const flowing = state.active === 'main' ? mainOnline : backupOnline
     return {
       nodeId: sw.nodeId,
+      selection: {
+        label: this.nameOf(sw.nodeId),
+        active: state.active,
+        mode: sw.mode,
+        mainReady: mainOnline,
+        backupReady: backupOnline
+      },
       // Passing a live source on is "running"; on its backup it is doing its job, but is worth a look.
       state: !flowing ? 'waiting' : state.active === 'backup' ? 'degraded' : 'running',
       detail: describeSwitch(
@@ -918,7 +1256,8 @@ export class Engine {
         mainOnline,
         backupOnline,
         now,
-        fault
+        main.stalled ? 'no media arriving' : fault,
+        backupIssue
       )
     }
   }
@@ -930,32 +1269,114 @@ export class Engine {
         if (!worker) return
         await worker.stop()
         this.workers.delete(id)
+        this.switched.delete(id)
+        this.onBackupDestination.delete(id)
       })
     )
   }
 
-  private onHubPoll(): void {
-    // Switches first: a worker waiting on a source that has just been switched away from should be
-    // looking at the new one when it is poked.
-    this.evaluateSwitches(Date.now())
-    for (const worker of this.workers.values()) worker.poke()
-    this.monitors.refresh()
-    const now = Date.now()
-    // The hub counts what each path receives, which gives the bitrate of every input and encoder,
-    // including the ones whose own ffmpeg cannot report it (publishing over RTSP has no size to report).
-    for (const p of this.current?.plan.hubPaths ?? []) {
-      const bytes = this.hub?.pathState(p.name)?.bytesReceived ?? 0
-      const last = this.pathBytes.get(p.name)
-      const kbps =
-        last && now > last.at && bytes >= last.bytes ? ((bytes - last.bytes) * 8) / (now - last.at) : 0
-      this.pathBytes.set(p.name, { at: now, bytes, kbps: Math.round(kbps) })
+  /** If packets dry up while a publisher is still connected, let the stage play its own matching
+   * slate. A disconnect with a working source fallback needs no restart. A switch can still choose
+   * a healthy backup on its configured schedule, independent of this earlier transport protection. */
+  private protectStages(): void {
+    const plan = this.current?.plan
+    if (!plan || this.status !== 'running') return
+    const stalled = new Set(
+      plan.hubPaths
+        .filter((p) => {
+          const flow = this.pathBytes.get(p.name)
+          return p.kind === 'src' && p.alwaysAvailable && flow?.online && flow.quietMs >= SOURCE_STALL_MS
+        })
+        .map((p) => p.name)
+    )
+    for (const name of this.stalledInputs) {
+      if (stalled.has(name)) continue
+      this.stalledInputs.delete(name)
+      const path = plan.hubPaths.find((p) => p.name === name)
+      if (path && this.pathBytes.get(name)?.online)
+        this.alert(
+          'info',
+          `${this.nameOf(path.nodeId)} is receiving media again`,
+          undefined,
+          [path.nodeId],
+          'signal'
+        )
     }
+    for (const name of stalled) {
+      if (this.stalledInputs.has(name)) continue
+      this.stalledInputs.add(name)
+      const path = plan.hubPaths.find((p) => p.name === name)!
+      this.alert(
+        'warning',
+        `${this.nameOf(path.nodeId)} is connected but no media is arriving`,
+        undefined,
+        [path.nodeId],
+        'signal'
+      )
+      for (const w of plan.workers) {
+        if (w.kind !== 'encode' || this.readsNow(w) !== name) continue
+        const worker = this.workers.get(w.id)
+        if (worker?.currentState !== 'running' && worker?.currentState !== 'degraded') continue
+        this.logs.write(w.id, 'engine', 'Input stopped delivering media. Holding on the fallback slate.')
+        this.switched.add(w.id)
+        worker.restartNow()
+      }
+    }
+  }
+
+  private onHubPoll(fresh: boolean): void {
+    if (fresh && this.hub?.ready) {
+      const now = performance.now()
+      this.lastMediaPoll = now
+      if (this.hubInterrupted) {
+        this.hubInterrupted = false
+        this.note('The media hub is responding again.', 'hub', undefined, 'hub')
+      }
+      const next = new Map<string, PathFlow>()
+      for (const p of this.current?.plan.hubPaths ?? []) {
+        const sample = this.hub.pathState(p.name) ?? { online: false, bytesReceived: 0 }
+        const previous = this.pathBytes.get(p.name)
+        const flow = observeFlow(previous, sample, now)
+        next.set(p.name, flow)
+        if (this.status === 'running' && p.kind === 'src' && p.ingest) {
+          if (previous?.online && !flow.online) {
+            this.lostFeeds.add(p.name)
+            if (!this.stalledInputs.has(p.name))
+              this.alert('warning', `${this.nameOf(p.nodeId)} disconnected.`, undefined, [p.nodeId], 'signal')
+          } else if (flow.online && flow.bytes > 0 && this.lostFeeds.delete(p.name)) {
+            this.alert(
+              'info',
+              `${this.nameOf(p.nodeId)} is receiving media again.`,
+              undefined,
+              [p.nodeId],
+              'signal'
+            )
+          }
+        }
+      }
+      for (const name of this.lostFeeds) if (!next.has(name)) this.lostFeeds.delete(name)
+      this.pathBytes = next
+      this.upstream.clear()
+      for (const w of this.current?.plan.workers ?? []) {
+        const reads = this.readsNow(w)
+        if (w.writes && reads) this.upstream.set(w.writes, reads)
+      }
+      // Resolve switches before waking waiting workers or they may start on the old feed.
+      this.evaluateSwitches(now)
+      this.protectStages()
+      for (const worker of this.workers.values()) worker.poke()
+    }
+    this.monitors.refresh()
     // Stats ride along on the snapshot, so this is also the 1 Hz stats tick.
-    if (this.status === 'running') this.changed()
+    const tick = performance.now()
+    if (this.status === 'running' && tick - this.lastStatsAt >= 950) {
+      this.lastStatsAt = tick
+      this.changed()
+    }
   }
 
   private nodeHealth(workers: WorkerSnapshot[]): Record<string, NodeHealth> {
-    const nodes: Record<string, NodeHealth> = {}
+    const nodes: Record<string, NodeHealth> = Object.create(null) as Record<string, NodeHealth>
     const writes = new Map((this.current?.plan.workers ?? []).map((w) => [w.id, w.writes]))
     for (const w of workers) {
       // What the hub measured arriving on the path this worker publishes, when ffmpeg gave no figure.
@@ -977,6 +1398,8 @@ export class Engine {
           health.alarms = activeAlarms(faults)
           health.detail = describeAlarms(faults)
         } else if (w.state === 'waiting' && w.waitingFor) health.detail = `Waiting for ${w.waitingFor}`
+        else if (w.state === 'degraded')
+          health.detail = `Below real time · ${stats?.speed?.toFixed(2) ?? '—'}× · ${stats?.dropFrames ?? 0} dropped frames`
         else if (flowing && this.onBackupDestination.has(w.id)) health.detail = 'Sending to the backup server'
         else if (
           // Keep showing why it last failed until it is actually working again: a worker that is
@@ -1002,7 +1425,7 @@ export class Engine {
       for (const s of p.serve ?? []) nodes[s.nodeId] = this.listenerHealth(p, s.nodeId)
     }
     // Nor have switches: theirs is which source they are on.
-    const now = Date.now()
+    const now = performance.now()
     for (const sw of this.current?.plan.switches ?? []) nodes[sw.nodeId] = this.switchHealth(sw, now)
     // A block that is switched off says so, whatever else might be said of it.
     for (const [nodeId, why] of this.off) {
@@ -1041,6 +1464,14 @@ export class Engine {
       return { nodeId: p.nodeId, state: 'waiting', detail: 'Waiting for the encoder to connect' }
     }
     const kbps = this.pathBytes.get(p.name)?.kbps
+    if (this.stalledInputs.has(p.name) || (this.pathBytes.get(p.name)?.quietMs ?? 0) >= 3000) {
+      return {
+        nodeId: p.nodeId,
+        state: 'degraded',
+        detail: 'Connected, but no media is arriving',
+        stats: { outTimeMs: 0, bitrateKbps: 0 }
+      }
+    }
     return {
       nodeId: p.nodeId,
       state: 'running',
@@ -1064,20 +1495,40 @@ export class Engine {
     })
   }
 
-  private alert(
-    severity: 'info' | 'warning' | 'error',
+  private note(
     message: string,
     workerId?: string,
-    nodeIds?: string[]
-  ): void {
-    this.send({
-      type: 'alert',
-      at: Date.now(),
+    nodeIds?: string[],
+    kind: Incident['kind'] = 'pipeline',
+    severity: Incident['severity'] = 'info'
+  ): Incident {
+    const entry: Incident = {
+      kind,
       severity,
-      message,
+      at: Date.now(),
+      message: this.redactor
+        .redact(message)
+        .replace(/[\r\n]+/g, ' ')
+        .slice(0, 400),
       ...(workerId ? { workerId } : {}),
       ...(nodeIds ? { nodeIds } : {})
-    })
+    }
+    this.incidents.push(entry)
+    if (this.incidents.length > 64) this.incidents.shift()
+    this.logs.write('events', 'engine', `[${severity}] [${kind}] ${entry.message}`)
+    this.changed()
+    return entry
+  }
+
+  private alert(
+    severity: Incident['severity'],
+    message: string,
+    workerId?: string,
+    nodeIds?: string[],
+    kind: Incident['kind'] = 'pipeline'
+  ): void {
+    const { kind: _kind, ...entry } = this.note(message, workerId, nodeIds, kind, severity)
+    this.send({ type: 'alert', ...entry })
   }
 
   private send(event: EngineEvent): void {
@@ -1127,6 +1578,12 @@ function killPid(pid: number | undefined): void {
     // Already gone.
   }
 }
+
+const LOG_FAILURE =
+  'Cannot write a worker log. Check disk space and permissions. Recent messages are still available in memory.'
+
+const REGISTRY_FAILURE =
+  'Cannot save the process list. Check free disk space and permissions. Crash cleanup may be incomplete.'
 
 const PLACEHOLDER_RUNTIME: HubRuntime = {
   ports: { rtsp: 0, rtmp: 0, srt: 0, api: 0 },

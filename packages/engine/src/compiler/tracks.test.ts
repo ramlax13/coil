@@ -46,10 +46,12 @@ describe('choosing one audio track', () => {
     const plan = compile(doc([file(), rtmp('out')], ['file>out']))
     expect(maps(argvOf(plan, 'source:file'))).toEqual(['0:v:0', '0:a:0?'])
     expect(pathOf(plan, 'src/file').audioTracks).toBeUndefined()
-    // Nothing downstream changes for a one-track stream.
     const out = argvOf(plan, 'egress:out')
-    expect(maps(out)).toEqual([])
-    expect(out).not.toContain('-rtmp_enhanced_codecs')
+    expect(maps(out)).toEqual(['0:v:0', '0:a:0?'])
+    expect(after(out, '-rtmp_enhanced_codecs')).toBe('hvc1')
+    const legacy = compile(doc([file(), rtmp('out')], ['file>out']), { enhancedRtmp: false })
+    expect(argvOf(legacy, 'egress:out')).not.toContain('-rtmp_enhanced_codecs')
+    expect(maps(argvOf(legacy, 'egress:out'))).toEqual(['0:v:0', '0:a:0?'])
   })
 
   it('picks another track by position, and insists that it exists', () => {
@@ -226,7 +228,7 @@ describe('MPEG-TS identifiers', () => {
     const argv = argvOf(compile(doc([file(), udp()], ['file>udp'])), 'egress:udp')
     expect(argv).not.toContain('-streamid')
     expect(argv).not.toContain('-mpegts_pmt_start_pid')
-    expect(maps(argv)).toEqual([])
+    expect(maps(argv)).toEqual(['0:v:0', '0:a:0?'])
   })
 
   it('set the PIDs, the service id and the names a receiver shows', () => {

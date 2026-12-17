@@ -133,7 +133,7 @@ export function srtCallerUrl(o: SrtCallerOptions, extraQuery = ''): Arg {
   let url = `srt://${o.host}:${o.port}?mode=caller&latency=${o.latencyMs * 1000}${extraQuery}`
   if (o.streamId) url += `&streamid=${encodeURIComponent(o.streamId)}`
   if (!o.passphrase) return url
-  return [url + '&passphrase=', { secret: o.passphrase.$secret }]
+  return [url + '&passphrase=', { secret: o.passphrase.$secret, encode: 'uri' }]
 }
 
 // ----- picture and sound formats -----

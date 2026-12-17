@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -83,6 +83,27 @@ describe('orphan reaping', () => {
     expect(ChildRegistry.read(file).map((r) => r.pid)).toEqual([2])
     registry.remove(2)
     expect(ChildRegistry.read(file)).toEqual([])
+  })
+
+  it('keeps supervising through a failed write and repairs the complete list on recovery', () => {
+    const changes: boolean[] = []
+    const registry = new ChildRegistry(file, (ok) => changes.push(ok))
+    mkdirSync(file + '.tmp')
+    registry.add({ pid: 10, startedAt: T0, binary: FFMPEG })
+    registry.add({ pid: 11, startedAt: T0, binary: FFMPEG })
+    expect(changes).toEqual([false])
+    rmSync(file + '.tmp', { recursive: true })
+    registry.remove(10)
+    expect(changes).toEqual([false, true])
+    expect(ChildRegistry.read(file).map((r) => r.pid)).toEqual([11])
+  })
+
+  it('discards invalid process ids before consulting the operating system', () => {
+    writeFileSync(
+      file,
+      JSON.stringify([-1, 0, 1.5, 2].map((pid) => ({ pid, startedAt: T0, binary: FFMPEG })))
+    )
+    expect(ChildRegistry.read(file).map((r) => r.pid)).toEqual([2])
   })
 })
 

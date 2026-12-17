@@ -9,7 +9,7 @@ const FFMPEG = binaries.ffmpeg!
 
 /** Can this session grab the screen at all? A build agent with no desktop cannot. */
 const canGrab = await new Promise<boolean>((resolve) => {
-  if (process.platform !== 'win32') return resolve(false)
+  if (process.platform !== 'win32' || process.env.COIL_SKIP_SCREEN === '1') return resolve(false)
   execFile(
     FFMPEG,
     [

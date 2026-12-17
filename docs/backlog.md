@@ -10,17 +10,16 @@ design section that describes it.
 
 ## Suggested order
 
-Suggested on 2026-11-16 by the agent that built the features below. The owner has not agreed an order, so treat
-this as advice. The reasoning: make what exists dependable and installable before adding to it.
+The current launch priority is Windows contribution and failover over SRT, RTMP and UDP.
+These follow-ups remain after the local reliability work in design §14.19.
 
-| #   | Work                                                                                                                                                           | Why here                                                                                                                                                       | Needs from the owner                                |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| 1   | Fix the known limitations a first user runs into (below)                                                                                                       | They are failures of things the app already offers, not missing features                                                                                       | Nothing                                             |
-| 2   | Resource monitoring and an overload warning (below)                                                                                                            | "The encoder cannot keep up" is the most common way a stream goes bad, and today nothing says so. Its memory readings are also what makes item 3 worth running | Nothing                                             |
-| 3   | A soak test: a pipeline left running for a day, with memory, restarts, drift and log size recorded                                                             | The product's promise is that a stream stays up, and nothing has run for longer than a few minutes. Design milestone M5                                        | A machine that can be left alone for a day          |
-| 4   | Packaging: an installer, a bundled ffmpeg, then signing ([Desktop app](#desktop-app))                                                                          | Until then only someone with Node.js and ffmpeg installed can run it                                                                                           | Three decisions, listed in [handoff.md](handoff.md) |
-| 5   | Day-to-day use: a log of restarts, failovers and alarms kept by the engine; keep streaming with the window closed; hearing the preview; native Open and Export | Small pieces that an operator notices within the first hour                                                                                                    | Nothing                                             |
-| 6   | Larger features, chosen by audience: scenes, picture-in-picture and audio mixing for streamers; bitrate ladders, SCTE-35, 5.1 and SRT bonding for broadcasters | Each is weeks of work, and which comes first depends on who the product is for                                                                                 | Which audience comes first                          |
+| Priority | Work                                                                                                        | Evidence needed                                                                            |
+| -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 1        | Run the [facility rehearsal](windows-contribution.md) through independent real receivers and impaired links | Per-route switch timing, a return feed, lip sync, caption and transport measurements       |
+| 2        | Address the remaining source format limits and qualify the fallback                                         | Missing audio, changes of cadence, transport-stream files and repeated reconnects          |
+| 3        | Extend the twelve-hour harness to a full-day production load and ten outputs                                | Memory, handles, drift, log and resource trends under real destination load                |
+| 4        | Package and sign a Windows candidate                                                                        | Owner decisions in [handoff.md](handoff.md), SBOM and a clean-machine install and rollback |
+| 5        | Add operator resource views and external alarms                                                             | CPU and GPU cost per worker, sustained drop alerts and a tested notification path          |
 
 ## Known limitations to fix
 
@@ -31,25 +30,26 @@ are listed here too because they are the first item above.
   camera and screen inputs add silence for this reason; file, address and ingest inputs do not
 - **A file whose audio is ADTS AAC inside MPEG-TS** cannot be published to the hub as it is. A look at the file
   before start, and a fix-up or a clear message, is the remedy
-- **An H.265 ingest sent straight to an RTMP output** (no Encoder) loses its picture, because the output does
-  not know to ask the hub for H.265
+- **Enhanced RTMP interoperability** needs verification on platform receivers. Direct HEVC delivery
+  through the local enhanced RTMP receiver works with compatible FFmpeg builds (design §14.19)
 - **A file that is not looping** ends, and a pipeline with an Encoder then shows the slate until it is stopped
 - **Drift** between a worker's clock and real time is reported, and nothing acts on it
 
 ## Resources
 
-Built: each block shows frame rate, bitrate and speed from ffmpeg's own progress output. Nothing measures the
-computer, and nothing warns when an encoder falls behind.
+Built in design §14.19. Workers report loss of progress and sustained speed below 0.95×, and the
+operator sees drift, drops and restart counts. The endurance lab measures private memory on Windows,
+resident memory and handles. The desktop still needs live resource views.
 
-| Feature                  | What it means                                                                                                                                | How it would be done                                                                                                                                                                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CPU and memory per block | What each ffmpeg process, the hub and the app itself are using, on the block and in the inspector, with a short history                      | One long-lived sampler for every process the engine started, not one query per process. On Windows the performance counters; on Linux `/proc`. Measure the sampler's own cost first. A filter block has no process, so its cost is inside its Encoder's |
-| GPU per block            | Encode, decode and 3D load and GPU memory for each process                                                                                   | Windows keeps these per process and per engine type (`GPU Engine`, `GPU Process Memory` counters), for any vendor. **Untried on the development machine**: prove it reads sensibly for an NVENC encode before building on it                            |
-| A whole-pipeline panel   | Totals, and the blocks ranked by cost, so it is clear which encoder to make cheaper                                                          | From the same samples, in the snapshot                                                                                                                                                                                                                  |
-| Overload warning         | A block whose speed stays under 1.00× or that is dropping frames says so, and names the likely fix (faster preset, smaller picture, the GPU) | The numbers are already in the snapshot. Needs a rule with a hold time, like the alarms. Design §14.1 records "encoder can't keep up → Degraded" as tested with a fake process only                                                                     |
-| Process priority         | ffmpeg workers above normal priority, so other programs cannot starve a live stream                                                          | `os.setPriority(pid, …)` after spawn; a pipeline setting                                                                                                                                                                                                |
-| Thread limit per Encoder | Cap the CPU threads one encoder uses, so several share a machine predictably                                                                 | `-threads` on the Encoder block                                                                                                                                                                                                                         |
-| Warnings before start    | More simultaneous NVENC encodes than the driver allows; more software encodes than the CPU has cores for                                     | A preflight check; the NVENC limit depends on the driver version, so it has to be probed, not assumed                                                                                                                                                   |
+| Feature                  | What it means                                                                                                           | How it would be done                                                                                                                                                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CPU and memory per block | What each ffmpeg process, the hub and the app itself are using, on the block and in the inspector, with a short history | One long-lived sampler for every process the engine started, not one query per process. On Windows the performance counters; on Linux `/proc`. Measure the sampler's own cost first. A filter block has no process, so its cost is inside its Encoder's |
+| GPU per block            | Encode, decode and 3D load and GPU memory for each process                                                              | Windows keeps these per process and per engine type (`GPU Engine`, `GPU Process Memory` counters), for any vendor. **Untried on the development machine**: prove it reads sensibly for an NVENC encode before building on it                            |
+| A whole-pipeline panel   | Totals, and the blocks ranked by cost, so it is clear which encoder to make cheaper                                     | From the same samples, in the snapshot                                                                                                                                                                                                                  |
+| Frame-drop warning       | Alert on a sustained drop rate at normal processing speed                                                               | Measure changes over time and exclude initial synchronisation                                                                                                                                                                                           |
+| Process priority         | ffmpeg workers above normal priority, so other programs cannot starve a live stream                                     | `os.setPriority(pid, …)` after spawn; a pipeline setting                                                                                                                                                                                                |
+| Thread limit per Encoder | Cap the CPU threads one encoder uses, so several share a machine predictably                                            | `-threads` on the Encoder block                                                                                                                                                                                                                         |
+| Warnings before start    | More simultaneous NVENC encodes than the driver allows; more software encodes than the CPU has cores for                | A preflight check; the NVENC limit depends on the driver version, so it has to be probed, not assumed                                                                                                                                                   |
 
 Deliberately left out: a hard cap on CPU. A live encoder that is denied CPU cannot slow down; it drops frames.
 
@@ -77,25 +77,25 @@ Not built:
 
 ## Monitoring
 
-Built: live picture, true-peak meters, loudness and bitrate history for any block (design §14.6), and the
-Stream alarm block (design §14.14).
+Built. Live picture, true-peak meters, loudness and bitrate history (design §14.6), Stream alarm
+(§14.14), and the applied program strip, recent incident history and numbered diagnostic export (§14.19).
 
 - Hearing the sound of the previewed block
 - A larger or pop-out preview, and thumbnails on every block at once
 - Waveform and vectorscope views
 - More alarms: loudness out of range, audio and video out of sync, a lost source as its own alarm (black,
   frozen and silent are built: design §14.14)
-- Alarms sent outside the app (webhook, e-mail), and a record of past alarms
-- History kept by the engine rather than the editor, so it survives a reload, and a log of every restart and
-  failover
+- Forward selected alerts to an operator-approved destination
+- Browse previous sessions and search the rotating event log from the editor
 
 ## Resilience
 
-Built 2026-11-12 (design §14.11): the Backup switch, with automatic failover to a backup source and return, and a
-manual hold on either source.
+Built. Automatic and manual Backup switch (§14.11), main-source fault detection (§14.15), stalled
+publisher detection, backup qualification, confirmed hub changes and a per-state-directory engine
+lock (§14.19).
 
-- Watching the backup source too, so a switch never moves to a backup that is black or silent (failover on
-  a bad main picture or sound is built: design §14.15)
+- Reduce the visible transition during a take and qualify receiver buffering under loss and jitter
+- Detect loss of only one elementary stream when the remaining track still carries bytes
 - More than two sources on a switch, and a priority order among them
 - A backup destination for SRT outputs (RTMP outputs have one: design §14.12)
 - SRT bonding or RIST for bad links
@@ -132,8 +132,8 @@ manual hold on either source.
 
 ## Operations
 
-Built 2026-11-16 (design §14.17): Preview (start with every output held), starting and stopping one encoder
-or output while the rest run, and a name for every block.
+Built. Preview with outputs held, per-block controls and block names (§14.17), applied output status,
+activity and diagnostics, an active-stop prompt and the Windows contribution example (§14.19).
 
 - Remembering which outputs are off between runs, so a destination can stay configured and unused
 - Stopping and starting an input by itself

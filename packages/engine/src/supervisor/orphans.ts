@@ -30,8 +30,12 @@ export interface ProcessInspector {
  */
 export class ChildRegistry {
   private readonly records = new Map<number, ChildRecord>()
+  private writable = true
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    private readonly onWritable?: (ok: boolean) => void
+  ) {
     mkdirSync(dirname(file), { recursive: true })
   }
 
@@ -46,8 +50,19 @@ export class ChildRegistry {
 
   private write(): void {
     const tmp = this.file + '.tmp'
-    writeFileSync(tmp, JSON.stringify([...this.records.values()]))
-    renameSync(tmp, this.file)
+    // A full disk or a transient file lock must never interrupt child supervision. Keep the
+    // authoritative in-memory list, retry it as a whole on the next change, and report transitions.
+    let ok = true
+    try {
+      writeFileSync(tmp, JSON.stringify([...this.records.values()]), { mode: 0o600 })
+      renameSync(tmp, this.file)
+    } catch {
+      ok = false
+    }
+    if (ok !== this.writable) {
+      this.writable = ok
+      this.onWritable?.(ok)
+    }
   }
 
   static read(file: string): ChildRecord[] {
@@ -62,8 +77,9 @@ export class ChildRegistry {
       (r): r is ChildRecord =>
         typeof r === 'object' &&
         r !== null &&
-        typeof (r as ChildRecord).pid === 'number' &&
-        typeof (r as ChildRecord).startedAt === 'number' &&
+        Number.isSafeInteger((r as ChildRecord).pid) &&
+        (r as ChildRecord).pid > 0 &&
+        Number.isFinite((r as ChildRecord).startedAt) &&
         typeof (r as ChildRecord).binary === 'string'
     )
   }

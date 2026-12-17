@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import { ActivityButton } from './Operations'
+import { headline, isActive } from '../model/operations'
 import { hasErrors } from '@coil/schema'
 import { getBlock } from '@coil/blocks'
 import { emptyDoc, fromDoc, toDoc } from '../model/doc'
@@ -46,7 +48,16 @@ export function Toolbar() {
 
   const blocked = !plan || hasErrors(plan.diagnostics)
   const pending = status === 'running' && hasChanges(plan?.diff)
-  const look = STATUS[status]
+  const runningLabel = useStore((s) => headline(s.snapshot))
+  const activeCount = useStore((s) => s.snapshot?.outputs?.filter(isActive).length ?? 0)
+  const confirmStop = useRef<HTMLDialogElement>(null)
+  const look =
+    status === 'running' && runningLabel !== 'Running'
+      ? {
+          label: runningLabel,
+          dot: runningLabel === 'Preview' || runningLabel === 'Outputs off' ? 'bg-sky-400' : 'bg-amber-400'
+        }
+      : STATUS[status]
 
   const exportDoc = () => {
     const state = useStore.getState()
@@ -81,13 +92,13 @@ export function Toolbar() {
   }
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-slate-800 bg-slate-950 px-4">
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-800 bg-slate-950 px-4 py-2">
       <img src="/logo.svg" alt="Coil" className="h-6 w-auto shrink-0" draggable={false} />
       <input
         aria-label="Pipeline name"
         value={name}
         onChange={(e) => setMeta({ name: e.target.value })}
-        className="w-64 rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-slate-200 hover:border-slate-700 focus:border-sky-500 focus:outline-none"
+        className="w-36 min-w-20 flex-1 max-w-64 rounded-md border border-transparent bg-transparent px-2 py-1 text-sm text-slate-200 hover:border-slate-700 focus:border-sky-500 focus:outline-none"
       />
       <div className="flex items-center gap-1.5">
         {confirmingNew ? (
@@ -111,6 +122,7 @@ export function Toolbar() {
         <button type="button" className={BUTTON} onClick={exportDoc} disabled={!hasBlocks}>
           Export
         </button>
+        <ActivityButton />
         <input
           ref={fileInput}
           type="file"
@@ -132,9 +144,7 @@ export function Toolbar() {
         ) : (
           <span className="flex items-center gap-2 text-sm text-slate-300">
             <span className={`h-2 w-2 rounded-full ${look.dot}`} />
-            {status === 'running' && held > 0
-              ? `Running, ${held} output${held === 1 ? '' : 's'} not started`
-              : look.label}
+            {look.label}
           </span>
         )}
         {status === 'idle' ? (
@@ -189,13 +199,42 @@ export function Toolbar() {
               type="button"
               className={DANGER}
               disabled={!connected || busy !== null || status === 'stopping'}
-              onClick={() => void stop()}
+              onClick={() => (activeCount > 0 ? confirmStop.current?.showModal() : void stop())}
             >
               Stop
             </button>
           </>
         )}
       </div>
+      <dialog
+        ref={confirmStop}
+        aria-labelledby="stop-title"
+        className="m-auto w-[420px] rounded-xl border border-slate-700 bg-slate-950 p-6 text-slate-100 shadow-2xl backdrop:bg-slate-950/70"
+      >
+        <h2 id="stop-title" className="text-lg font-semibold">
+          Stop the pipeline?
+        </h2>
+        <p className="my-4 text-sm leading-6 text-slate-300">
+          All streams and recordings will end. This affects the running pipeline, including outputs removed
+          from the canvas since the last Apply.
+        </p>
+        <div className="flex justify-end gap-3">
+          <button className={BUTTON} type="button" onClick={() => confirmStop.current?.close()}>
+            Keep running
+          </button>
+          <button
+            className={DANGER}
+            type="button"
+            disabled={!connected || busy !== null || status !== 'running'}
+            onClick={() => {
+              confirmStop.current?.close()
+              void stop()
+            }}
+          >
+            Stop all
+          </button>
+        </div>
+      </dialog>
     </header>
   )
 }

@@ -66,8 +66,14 @@ export function createHttpClient(token: string): HostClient {
       const abort = new AbortController()
       const run = async () => {
         while (!abort.signal.aborted) {
+          // The server pings every 3 s even when idle. A half-open connection should never leave
+          // the last green status on screen indefinitely. Reconnect and request a full snapshot.
+          const attempt = new AbortController()
+          const timeout = () => setTimeout(() => attempt.abort(), 10_000)
+          let watchdog = timeout()
           try {
-            const res = await fetch('/events', { headers, signal: abort.signal })
+            const signal = AbortSignal.any([abort.signal, attempt.signal])
+            const res = await fetch('/events', { headers, signal })
             if (!res.ok || !res.body) throw new Error(`events: HTTP ${res.status}`)
             onConnection(true)
             const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -75,6 +81,8 @@ export function createHttpClient(token: string): HostClient {
             for (;;) {
               const { value, done } = await reader.read()
               if (done) break
+              clearTimeout(watchdog)
+              watchdog = timeout()
               buffer += value
               let newline
               while ((newline = buffer.indexOf('\n')) >= 0) {
@@ -87,6 +95,9 @@ export function createHttpClient(token: string): HostClient {
             }
           } catch {
             // Fall through to the retry below.
+          } finally {
+            clearTimeout(watchdog)
+            attempt.abort()
           }
           if (abort.signal.aborted) return
           onConnection(false)

@@ -94,17 +94,26 @@ export const useStore = create<State>((set, get) => {
   const fail = (what: string) => (err: unknown) =>
     get().toast('error', `${what}: ${err instanceof Error ? err.message : String(err)}`)
 
-  /** Ask the host what the canvas would do, without doing it. */
+  // A slower preflight (hardware, ports or capture devices) must not overwrite the newest edit.
+  let planGeneration = 0
+  const invalidate = () => {
+    ++planGeneration
+    set({ plan: null })
+  }
   const replan = async () => {
+    const generation = ++planGeneration
+    set({ plan: null })
     try {
-      set({ plan: await client.call('engine.plan', { doc: currentDoc() }) })
+      const plan = await client.call('engine.plan', { doc: currentDoc() })
+      if (generation === planGeneration) set({ plan })
     } catch (err) {
-      fail('Could not check the pipeline')(err)
+      if (generation === planGeneration) fail('Could not check the pipeline')(err)
     }
   }
 
   /** The canvas changed: autosave and re-check, once the user pauses. */
   const docChanged = () => {
+    invalidate()
     clearTimeout(saveTimer)
     saveTimer = setTimeout(() => {
       const doc = currentDoc()
@@ -116,10 +125,16 @@ export const useStore = create<State>((set, get) => {
     }, SAVE_DELAY_MS)
   }
 
+  let connectionGeneration = 0
   const load = async () => {
+    const generation = ++connectionGeneration
+    const before = get().snapshot
     const state = await client.call('state.get', {})
+    if (generation !== connectionGeneration) return
+    const latest = get().snapshot
+    const newer = latest !== null && latest !== before && latest.revision > state.snapshot.revision
     const patch: Partial<State> = {
-      snapshot: state.snapshot,
+      snapshot: newer ? latest : state.snapshot,
       secretIds: state.secretIds,
       secretsPersist: state.secretsPersist,
       connected: true
@@ -183,10 +198,21 @@ export const useStore = create<State>((set, get) => {
       client = createHttpClient(takeToken())
       const stopWatching = watchToken()
       const unsubscribe = client.subscribe(onEvent, (connected) => {
-        if (connected) load().catch(() => set({ connected: false }))
-        else set({ connected: false })
+        if (connected) {
+          const request = load()
+          const generation = connectionGeneration
+          request.catch(() => {
+            if (generation === connectionGeneration) set({ connected: false })
+          })
+        } else {
+          connectionGeneration++
+          invalidate()
+          set({ connected: false })
+        }
       })
       return () => {
+        connectionGeneration++
+        planGeneration++
         stopWatching()
         unsubscribe()
       }
@@ -272,6 +298,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     async apply(outputs) {
+      if (!get().connected || get().busy || !get().plan) return
+      invalidate()
       set({ busy: 'applying' })
       try {
         const result = await client.call('engine.apply', {
@@ -291,6 +319,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     async setRunning(change) {
+      if (!get().connected || get().busy) return
       set({ busy: 'switching' })
       try {
         const result = await client.call('engine.setRunning', change)
@@ -312,6 +341,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     async stop() {
+      if (!get().connected || get().busy) return
       set({ busy: 'stopping' })
       try {
         await client.call('engine.stop', {})

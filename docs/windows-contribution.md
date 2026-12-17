@@ -1,0 +1,139 @@
+# Rehearse a contribution failure on Windows
+
+Start with a moving picture and a known tone. Take away the main sender while three receivers are
+watching. Check which source they actually see and hear, how long it takes and whether the standby
+is safe to use. Then restore main and check that Coil waits before returning.
+
+This is a local engineering rehearsal for the alpha. Keep an independent transmission path and an
+operator at the receiving end before using a new build on a show.
+
+## Run the loopback test
+
+Use Node.js 22.12 or newer, FFmpeg and FFprobe from the same build, and a checkout with the lockfile.
+The Windows tests use an FFmpeg build with libx264, AAC, SRT and the detection filters. Run these commands
+in PowerShell from the project root. The first two prepare the checkout.
+
+```powershell
+npm.cmd ci
+npm.cmd run fetch-binaries
+npm.cmd run demo:contribution
+```
+
+The default test encodes 1280 × 720 at 59.94 fps in software. It uses temporary keys, local receivers
+and generated signals. It opens no camera, microphone or desktop capture. You can also run a smaller
+test, simulate a silent UDP source, or make repeated cuts at 1080p.
+
+```powershell
+npm.cmd run demo:contribution -- --profile 360p
+npm.cmd run demo:contribution -- --primary udp --profile 720p
+npm.cmd run demo:contribution -- --profile 1080p --cycles 3
+```
+
+| Point     | What you should see                                                                                                                                      |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Main      | SRT caller, moving pattern with red reference patch and 440 Hz tone                                                                                      |
+| Standby   | RTMP publisher, moving pattern with blue reference patch and 1 kHz tone                                                                                  |
+| Take      | Automatic after two seconds of main loss, once the standby has qualified                                                                                 |
+| Return    | Four seconds of observed main readiness before the switch goes back                                                                                      |
+| Program   | One H.264 encode with AAC at 48 kHz, then independent RTMP, SRT and UDP senders                                                                          |
+| Receivers | RTMP and SRT terminate on a second MediaMTX instance. Independent decoders read those paths over RTMP. A UDP socket checks and decodes MPEG-TS directly. |
+
+Receiver timing starts when the test removes the main sender. Picture time is the first frame in a
+verified run of the new colour. Tone time is measured in half-second windows. An additional flashing
+mark tests motion. A separate check decodes clips and inspects the program table. Service 7 has PMT PID
+480, video and PCR PID 481, and English audio PID 482. A receiver can buffer media, so the output process
+can stay up while the picture pauses.
+
+The rehearsal fails if the automatic selection takes five seconds or more, a stable backup picture
+starts at seven seconds or later, a sender restarts, the UDP receive gap reaches five seconds, or the
+program fails the media and continuity checks. These are local regression limits. Set tighter limits
+where required by the receiving network. Read the measured gaps even when the run passes.
+
+## Set up a staffed rehearsal
+
+Open [the Windows example](../examples/windows-contribution.json) in the editor. It uses loopback addresses
+and fixed ports so two test senders and three test receivers can be attached by hand. The command above
+creates its own endpoints on available ports. Run one rehearsal at a time on a machine with headroom.
+
+| Role          | Example endpoint or setting                                                              |
+| ------------- | ---------------------------------------------------------------------------------------- |
+| Main sender   | SRT caller to UDP port 19001 using the address supplied by the SRT input                 |
+| Backup sender | RTMP to TCP port 11935 using both the server and stream key from the RTMP input          |
+| SRT receiver  | Listener on UDP port 19002 with stream ID `publish:live/program-srt`                     |
+| RTMP receiver | Server on TCP port 11936 at `/live/program-rtmp`                                         |
+| UDP receiver  | MPEG-TS on UDP port 19003                                                                |
+| Program       | 720p59.94 with a one-second GOP, 4.5 Mb/s video and 160 kb/s stereo AAC                  |
+| Source rules  | Two seconds to take backup, three-second fault detectors, five seconds to return to main |
+
+1. **Prepare the receivers.** Check availability of the five ports. Provide separate, disposable keys for
+   `main_key` and `spare_key`. Enter keys through the block settings, outside URLs and pipeline files.
+   For a facility exercise substitute approved destinations, credentials and interfaces. Use a private
+   test path. An SRT stream ID and a publish key alone do not encrypt the link.
+2. **Press Preview.** Start both external encoders. Select each input to verify motion, framing, language,
+   measured levels and track count. Use the same number of audio tracks on both sources. Select the
+   encoder to check program format. Wait for **backup ready**. A silent or still standby cannot qualify
+   with the backup check enabled. Use an intentional slate only with the appropriate checks disabled.
+3. **Start the outputs individually.** Check the receiver picture, sound, time, captions and return feed
+   after each start. Confirm service and elementary stream IDs on a transport analyser. A UDP sender
+   can show **Sending** even with the wrong receiver address. **Ready** on an SRT listener means a
+   receiver can connect. Neither indication proves the receiver has decoded the signal.
+4. **Exercise failures.** Record the UTC time at sender loss, switch decision, first usable picture and
+   first correct audio. Repeat for an abrupt cut, a connected black or frozen feed, silence, an unusable
+   standby and both senders down. Bring main back briefly, remove it and verify a fresh return hold.
+   Block one destination at its own test receiver and verify the other two independently.
+5. **Save evidence.** Open **Activity** and save diagnostics before restarting. The JSON includes output
+   numbers, worker statistics, source selection and incident types. It omits names, keys, addresses,
+   paths, process IDs and free-form logs. Keep the mapping of output numbers to receiver names locally.
+   Record the exact build, hardware, firmware, settings, transport latency and receiver measurements.
+6. **Recover safely.** If the selected source is wrong, use the Backup switch's **Source** setting to hold
+   a known good feed and apply the change. Check receivers again. A red fallback status calls for a
+   source and encoder check. If Coil becomes unreachable, inspect receivers and the independent path
+   before restarting. Use the site's bypass if limits are exceeded. Restore automatic mode deliberately.
+
+## Endurance test
+
+On a dedicated host with automatic sleep disabled for the test, run a short pilot first. Use a fresh
+local path for each report. The command refuses to overwrite a report. An interrupted run is incomplete.
+
+```powershell
+npm.cmd run test:soak -- --seconds 120 --report coil-soak-pilot.ndjson
+npm.cmd run test:soak -- --seconds 43200 --report coil-soak-12h.ndjson
+Get-Content .\coil-soak-12h.ndjson -Tail 1 | ConvertFrom-Json
+```
+
+The default uses 640 × 360 at 29.97 fps to keep a twelve-hour test affordable. Add `--profile 720p` or
+`--profile 1080p` for a heavier 59.94 fps run. Add `--verify-backup` for the two real-time fault detectors.
+The run keeps both senders connected. Use the shorter rehearsal separately for actual cuts.
+
+- Each second the test checks counters, processes, source state and drift. The three receiver decoders
+  run continuously. The UDP observer also checks packet alignment, transport errors, continuity counters,
+  PCR and elementary stream timestamps, including wrap. It uses decoding time when B pictures are present.
+- Every minute it records working set, private memory and handles on Windows, plus log bytes and worker
+  statistics. On Linux it samples resident memory and file descriptors. An independent format, tone and
+  program check runs at the beginning, hourly and at the end.
+- For twelve hours, the baseline starts after five minutes. The run fails on growth above 128 MiB or
+  64 handles in any measured process, log files above 64 MiB, more than three seconds of clock drift,
+  missing media, a receiver sampling gap above three seconds, a UDP clock step above 500 ms, unexpected
+  restarts, failed checks or surviving children. The NDJSON records the limits used.
+- Require exit code zero and a final `finish` record with `passed: true`. Inspect `violation` records and
+  the resource trend. A scheduling pause on the test host can delay all receivers together. Retain that
+  failed run, investigate and repeat on a quiet machine.
+
+## Release decision
+
+Record the site's threshold and result for each check before accepting live traffic. This repository's
+lab does not certify a hardware decoder, a WAN or a broadcast standard.
+
+| Gate                  | Evidence to retain                                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Independent reception | Off-machine SRT, RTMP and UDP receivers, including the actual platform and decoder models, with matched source and receiver recordings                 |
+| Timing                | First valid frame and audio after loss and recovery, longest freeze, lip sync, latency, continuity, PCR accuracy and jitter from a separate analyser   |
+| Link stress           | Agreed RTT, jitter, burst loss and bandwidth constraints, misconfigured credentials, firewall behavior, repeated disconnects and destination isolation |
+| Program fidelity      | Real audio channel layout, language, captions at target cadence, colour range, interlace and aspect ratio through every required path                  |
+| Host                  | Full production resolution, simultaneous destinations, GPU and driver, an entire show plus margin, memory trend, disk pressure and power recovery      |
+| Rollback              | Rehearsed transfer to independent bypass, previous validated build and configuration, named operator and clear stop criteria                           |
+| Distribution          | Reproducible build and dependency inventory, signing, binary and licence review, clean-machine install and removal                                     |
+
+The current switch restarts its reader. An Encoder after it keeps the downstream senders in place and can
+supply fallback. Expect a visible transition. A service requiring frame-accurate, hitless switching needs
+independent protection and receiver-level proof.

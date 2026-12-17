@@ -71,7 +71,7 @@ describe('compile', () => {
     )
     // Egress copies, reads the hub over RTMP (never RTSP), and its key never appears in a displayed command.
     expect(command('egress:twitch')).toMatchInlineSnapshot(
-      `"-rw_timeout 5000000 -i rtmp://<hub>/stage/enc -c copy -rw_timeout 5000000 -f flv -flvflags no_duration_filesize rtmp://live.example.com/app/***"`
+      `"-rw_timeout 5000000 -i rtmp://<hub>/stage/enc -map 0:v:0 -map 0:a:0? -c copy -rw_timeout 5000000 -f flv -flvflags no_duration_filesize rtmp://live.example.com/app/***"`
     )
   })
 
@@ -322,7 +322,7 @@ describe('compile', () => {
         config: { host: '203.0.113.9', port: 9000, latencyMs: 120 }
       })
       expect(argv.join(' ')).toBe(
-        '-analyzeduration 1000000 -i srt://<hub>/stage/enc -c copy -f mpegts srt://203.0.113.9:9000?mode=caller&latency=120000&pkt_size=1316'
+        '-analyzeduration 1000000 -i srt://<hub>/stage/enc -map 0:v:0 -map 0:a:0? -c copy -f mpegts srt://203.0.113.9:9000?mode=caller&latency=120000&pkt_size=1316'
       )
     })
 

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { freeTcpPort } from '../src/hub/ports'
 import { ingestAddress } from '../src/index'
@@ -85,6 +87,9 @@ describe('RTMP ingest and source loss', () => {
     })
     expect(worker(snapshot, 'egress:out').state).toBe('waiting')
     expect(JSON.stringify(snapshot)).not.toContain(KEY)
+    const config = readFileSync(join(tmp.dir, 'state', 'hub', 'mediamtx.json'), 'utf8')
+    expect(config).not.toContain(KEY)
+    expect(config).toContain('sha256:')
   })
 
   it('rejects a publisher with the wrong key', async () => {

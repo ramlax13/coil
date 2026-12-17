@@ -45,7 +45,9 @@ const readHubRtmp = (ctx: PlanContext): Arg[] => {
   // sends it only to a reader that says it understands it. Without `hvc1` the hub drops an H.265
   // video track and the output is sound only; without `mp4a` it drops every audio track but the first.
   const enhanced = [
-    ...(ctx.upstreamVideoCodec === 'hevc' ? ['hvc1'] : []),
+    ...(ctx.upstreamVideoCodec === 'hevc' || (!ctx.upstreamVideoCodec && ctx.enhancedRtmp !== false)
+      ? ['hvc1']
+      : []),
     ...(ctx.upstreamAudioTracks > 1 ? ['mp4a'] : [])
   ]
   return [
@@ -62,7 +64,7 @@ const readHubSrt = (ctx: PlanContext): Arg[] => [...BRIEF_LOOK, '-i', [ctx.hub(c
 const COPY: Arg[] = ['-c', 'copy']
 
 interface AudioChoice {
-  /** `-map` arguments, or none when ffmpeg's own choice (the one video, the one audio) is already right. */
+  /** Explicit stream order. Video is required, including on a single-track restream. */
   maps: Arg[]
   /** How many audio tracks the output sends. */
   count: number
@@ -72,16 +74,10 @@ interface AudioChoice {
 /**
  * The audio tracks an output sends, out of those its stream carries.
  *
- * `picks` are 0-based positions in the order they should leave, or `all`. With a single-track stream
- * and nothing to rearrange there is nothing to map, unless `explicit` asks for a fixed stream order
- * (MPEG-TS PIDs are assigned by position).
+ * `picks` are 0-based positions in the order they should leave, or `all`. Always ask for
+ * video explicitly. A delayed or unsupported video track must never turn into an audio-only show.
  */
-function chooseAudio(
-  ctx: PlanContext,
-  field: string,
-  picks: readonly number[] | 'all',
-  explicit = false
-): AudioChoice {
+function chooseAudio(ctx: PlanContext, field: string, picks: readonly number[] | 'all'): AudioChoice {
   const available = ctx.upstreamAudioTracks
   const chosen = picks === 'all' ? Array.from({ length: available }, (_, i) => i) : picks
   const missing = chosen.find((i) => i >= available)
@@ -103,7 +99,7 @@ function chooseAudio(
     // Optional, as it always was: a stream with no sound still goes out.
     const maps = chosen.flatMap(() => ['-map', '0:a:0?'])
     return {
-      maps: explicit || chosen.length !== 1 ? ['-map', '0:v:0', ...maps] : [],
+      maps: ['-map', '0:v:0', ...maps],
       count: chosen.length,
       diagnostics: []
     }
@@ -352,7 +348,7 @@ export const srtOutput = defineBlock({
     ...transportStreamFields
   }),
   plan(config, ctx) {
-    const audio = chooseAudio(ctx, 'audioTracks', parseStreamTracks(config.audioTracks), fixesPids(config))
+    const audio = chooseAudio(ctx, 'audioTracks', parseStreamTracks(config.audioTracks))
     const labels = labelAudio(config.audioLanguages, audio.count)
     const ts = transportStream(config, audio.count)
     return {
@@ -432,7 +428,7 @@ export const udpOutput = defineBlock({
     ...transportStreamFields
   }),
   plan(config, ctx) {
-    const audio = chooseAudio(ctx, 'audioTracks', parseStreamTracks(config.audioTracks), fixesPids(config))
+    const audio = chooseAudio(ctx, 'audioTracks', parseStreamTracks(config.audioTracks))
     const labels = labelAudio(config.audioLanguages, audio.count)
     const ts = transportStream(config, audio.count)
     return {

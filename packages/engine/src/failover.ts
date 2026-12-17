@@ -1,9 +1,10 @@
 import type { SwitchPlan } from '@coil/schema'
+import { WATCH_FPS } from '@coil/blocks'
 
 /** Which source a Backup switch is on, and what it is counting towards. */
 export interface SwitchState {
   active: 'main' | 'backup'
-  /** When it went to `active` (epoch ms). */
+  /** When it went to `active` (monotonic ms). */
   since: number
   /** While on main: when main was first seen to be gone. */
   mainLostAt?: number
@@ -63,6 +64,62 @@ export function stepSwitch(
   return { state: { active: 'backup', since: prev.since, mainBackAt } }
 }
 
+export interface StandbyCheck {
+  state: 'checking' | 'ready' | 'fault' | 'offline'
+  sample?: {
+    pid: number
+    startedAt: number
+    outputAt: number
+    lastMs: number
+    firstFrame: number
+    lastFrame: number
+    frameAt: number
+  }
+}
+
+/** A successful process start tells us nothing about the picture. Require one detector window
+ * of progress on the same publisher and decoder. A restarted or lagging decoder must qualify
+ * again. A cached slate, a stopped clock or an older process cannot make a standby ready. */
+export function checkStandby(
+  previous: StandbyCheck | undefined,
+  flowing: boolean,
+  fault: boolean,
+  worker:
+    | {
+        state: string
+        pid?: number
+        stats?: { outTimeMs: number; progressAgeMs?: number; videoFrames?: number }
+      }
+    | undefined,
+  now: number,
+  checkSec: number
+): StandbyCheck {
+  if (!flowing) return { state: 'offline' }
+  if (fault) return { state: 'fault' }
+  if (
+    !worker?.pid ||
+    worker.state !== 'running' ||
+    !worker.stats?.videoFrames ||
+    (worker.stats.progressAgeMs ?? Infinity) > 1500
+  )
+    return { state: 'checking' }
+  const {
+    pid,
+    stats: { outTimeMs: lastMs, videoFrames: lastFrame }
+  } = worker
+  const prior = previous?.sample
+  const sample =
+    prior && prior.pid === pid && lastMs >= prior.lastMs && lastFrame >= prior.lastFrame
+      ? { ...prior, lastMs, lastFrame, frameAt: lastFrame > prior.lastFrame ? now : prior.frameAt }
+      : { pid, startedAt: now, outputAt: lastMs, lastMs, firstFrame: lastFrame, lastFrame, frameAt: now }
+  if (now - sample.frameAt > 1500) return { state: 'checking' }
+  const observed = Math.min(now - sample.startedAt, lastMs - sample.outputAt)
+  // Audio can advance before the first picture. Wait for a video frame beyond the detection
+  // window as well, so the black and freeze filters have actually examined that interval.
+  const examined = lastFrame - sample.firstFrame > checkSec * WATCH_FPS
+  return { state: observed >= checkSec * 1000 && examined ? 'ready' : 'checking', sample }
+}
+
 /** How many times in a row a destination may fail before the other one is tried. */
 export const FAILURES_BEFORE_OTHER_DESTINATION = 2
 
@@ -84,16 +141,28 @@ export function describeSwitch(
   backupOnline: boolean,
   now: number,
   /** What is wrong with a main source that is connected but unusable, e.g. "black picture". */
-  mainFault?: string
+  mainFault?: string,
+  backupIssue?: string
 ): string {
-  if (rule.mode !== 'auto') return `Held on the ${state.active} source`
+  if (rule.mode !== 'auto') {
+    const issue =
+      state.active === 'backup'
+        ? (backupIssue ?? (!backupOnline ? 'Backup unavailable' : undefined))
+        : (mainFault ?? (!mainOnline ? 'Main unavailable' : undefined))
+    return `Held on the ${state.active} source` + (issue ? ' · ' + issue : '')
+  }
   const lost = mainFault ? `Main has a fault (${mainFault})` : 'Main lost'
+  if (backupIssue) {
+    const current = state.active === 'backup' ? 'On backup' : mainOnline ? 'On main' : lost
+    return `${current} · ${backupIssue}`
+  }
   if (state.active === 'main') {
     if (mainOnline) return backupOnline ? 'On main · backup ready' : 'On main · backup not connected'
     if (!backupOnline) return `${lost} · backup not connected either`
     const left = rule.switchAfterSec * 1000 - (now - (state.mainLostAt ?? now))
     return left > 0 ? `${lost} · switching to backup in ${seconds(left)} s` : `${lost} · switching to backup`
   }
+  if (!backupOnline && !mainOnline) return `${lost} · backup unavailable`
   if (!mainOnline)
     return mainFault ? `On backup · main has a fault (${mainFault})` : 'On backup · main is away'
   const left = rule.returnAfterSec * 1000 - (now - (state.mainBackAt ?? now))

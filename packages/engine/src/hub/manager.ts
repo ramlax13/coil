@@ -4,7 +4,7 @@ import type { ExitInfo, WorkerSnapshot } from '@coil/schema'
 import type { SpawnFn } from '../supervisor/process'
 import { Worker } from '../supervisor/worker'
 import type { WorkerTimings } from '../supervisor/worker'
-import { HubApi } from './api'
+import { HubApi, HubApiError } from './api'
 import type { HubPathState } from './api'
 import type { HubSetup } from './config'
 
@@ -17,9 +17,10 @@ export interface HubManagerOptions {
   pollIntervalMs?: number
   timings?: Partial<WorkerTimings>
   onChange?: (snapshot: WorkerSnapshot) => void
+  redact?: (line: string) => string
   onLog?: (stream: 'stdout' | 'stderr', line: string) => void
-  /** After every poll of the hub's path list, successful or not. */
-  onPoll?: () => void
+  /** Only a successful poll has fresh media counters. */
+  onPoll?: (fresh: boolean) => void
   onSpawn?: (pid: number) => void
   onExit?: (pid: number | undefined, exit: ExitInfo) => void
 }
@@ -50,7 +51,7 @@ export class HubManager {
   private failedPolls = 0
   private readonly configPath: string
   private readonly pollIntervalMs: number
-  private readyWaiters: (() => void)[] = []
+  private readyWaiters: ((ready: boolean) => void)[] = []
   /** The setup written for the process currently starting; becomes `applied` once its API answers. */
   private spawnedWith: HubSetup | null = null
   /** Serializes reconfiguration so two changes never interleave their API calls. */
@@ -65,7 +66,9 @@ export class HubManager {
   /** The hub process is up and answering its API. */
   get ready(): boolean {
     const state = this.worker?.currentState
-    return this.applied !== null && (state === 'running' || state === 'degraded')
+    return (
+      this.applied !== null && this.applied === this.desired && (state === 'running' || state === 'degraded')
+    )
   }
 
   pathState(name: string): HubPathState | undefined {
@@ -84,26 +87,60 @@ export class HubManager {
   }
 
   private async applyNow(setup: HubSetup): Promise<void> {
-    const previous = this.desired
+    const previous = this.applied
     this.desired = setup
     if (!this.worker) {
       this.start(setup)
       return
     }
-    if (previous && previous.apiPort !== setup.apiPort) {
-      // Cannot happen within one engine run (ports are chosen once), but a restart is always correct.
+    if (this.api && previous && previous.apiPort !== setup.apiPort) {
       this.api = new HubApi(setup.apiPort, setup.endpoints.user, setup.endpoints.pass)
+      this.applied = null
       this.worker.restartNow()
       return
     }
-    if (!this.ready || !this.applied || !this.api) return // The next spawn picks up `desired` from the file.
+    // A process still starting will reconcile this desired setup after its first successful poll.
+    if (!previous || !this.api) return
+    const worker = this.worker
+    const pid = worker.pid
+    const undo: (() => Promise<void>)[] = []
     try {
-      await this.patchLive(this.applied, setup, this.api)
+      await this.patchLive(previous, setup, this.api, undo)
+      if (worker !== this.worker || worker.pid !== pid || !this.applied) return
       this.applied = setup
+      this.resolveReady()
     } catch (err) {
-      this.opts.onLog?.('stderr', `live reconfiguration failed, restarting hub: ${String(err)}`)
-      this.worker.restartNow()
+      if (worker !== this.worker || worker.pid !== pid) return
+      this.desired = previous
+      // A rejected change should not take unrelated feeds down. Undo acknowledged edits
+      // in reverse order. A lost reply leaves actual hub state uncertain: reload known config.
+      let restored =
+        err instanceof HubApiError && err.status !== undefined && err.status >= 400 && err.status < 500
+      if (restored) {
+        try {
+          for (const revert of undo.reverse()) await revert()
+        } catch {
+          restored = false
+        }
+      }
+      if (!restored && worker === this.worker && worker.pid === pid) {
+        this.applied = null
+        this.opts.onLog?.(
+          'stderr',
+          'Could not confirm hub configuration. Restarting with the last applied setup.'
+        )
+        worker.restartNow()
+      }
+      throw new Error(
+        restored
+          ? 'The media hub rejected the change. Previous settings restored.'
+          : 'Media hub change failed. Recovering the previous settings.'
+      )
     }
+  }
+
+  private resolveReady(): void {
+    if (this.ready) for (const resolve of this.readyWaiters.splice(0)) resolve(true)
   }
 
   /** Resolves once the hub is serving (immediately if it already is). */
@@ -115,7 +152,7 @@ export class HubManager {
         this.readyWaiters = this.readyWaiters.filter((w) => w !== onReady)
         resolve(ok)
       }
-      const onReady = () => done(true)
+      const onReady = (ready: boolean) => done(ready)
       const timer = setTimeout(() => done(false), timeoutMs)
       this.readyWaiters.push(onReady)
     })
@@ -128,6 +165,7 @@ export class HubManager {
     this.worker = null
     this.applied = null
     this.desired = null
+    for (const resolve of this.readyWaiters.splice(0)) resolve(false)
     this.paths.clear()
     await worker?.stop()
   }
@@ -149,6 +187,7 @@ export class HubManager {
       spawn: this.opts.spawn,
       // Every (re)start begins from the full desired config, including paths added live since the last start.
       beforeSpawn: () => this.writeConfig(),
+      ...(this.opts.redact ? { redact: this.opts.redact } : {}),
       ...(this.opts.timings ? { timings: this.opts.timings } : {}),
       ...(this.opts.onChange ? { onChange: this.opts.onChange } : {}),
       ...(this.opts.onLog ? { onLog: this.opts.onLog } : {}),
@@ -181,25 +220,32 @@ export class HubManager {
     if (!worker || !api || this.polling) return
     const state = worker.currentState
     if (state !== 'starting' && state !== 'running' && state !== 'degraded') {
-      this.opts.onPoll?.()
+      this.opts.onPoll?.(false)
       return
     }
     this.polling = true
+    let fresh = false
+    const pid = worker.pid
     try {
       const list = await api.listPaths()
-      if (this.worker !== worker) return
+      if (this.worker !== worker || worker.pid !== pid) return
       this.failedPolls = 0
       this.paths = new Map(list.map((p) => [p.name, p]))
+      fresh = true
       if (worker.currentState === 'starting') {
         this.applied = this.spawnedWith
         worker.markHealthy()
         // The desired setup may have moved on while the process was starting.
-        if (this.desired && this.applied && this.desired !== this.applied) void this.apply(this.desired)
+        if (this.desired && this.applied && this.desired !== this.applied)
+          void this.apply(this.desired).catch(() => {
+            for (const resolve of this.readyWaiters.splice(0)) resolve(false)
+          })
       }
-      if (this.ready) for (const resolve of this.readyWaiters.splice(0)) resolve()
+      this.resolveReady()
     } catch {
       if (
         this.worker === worker &&
+        worker.pid === pid &&
         worker.currentState !== 'starting' &&
         ++this.failedPolls >= MAX_FAILED_POLLS
       ) {
@@ -209,19 +255,32 @@ export class HubManager {
       }
     } finally {
       this.polling = false
-      this.opts.onPoll?.()
+      if (this.worker === worker) this.opts.onPoll?.(fresh)
     }
   }
 
-  private async patchLive(from: HubSetup, to: HubSetup, api: HubApi): Promise<void> {
+  private async patchLive(
+    from: HubSetup,
+    to: HubSetup,
+    api: HubApi,
+    undo: (() => Promise<void>)[]
+  ): Promise<void> {
     // Paths first: new ones must exist before workers are started against them.
     for (const [name, conf] of Object.entries(to.paths)) {
       const before = from.paths[name]
-      if (before === undefined) await api.addPath(name, conf)
-      else if (!same(before, conf)) await api.replacePath(name, conf)
+      if (before === undefined) {
+        await api.addPath(name, conf)
+        undo.push(() => api.deletePath(name))
+      } else if (!same(before, conf)) {
+        await api.replacePath(name, conf)
+        undo.push(() => api.replacePath(name, before))
+      }
     }
     for (const name of Object.keys(from.paths)) {
-      if (!(name in to.paths)) await api.deletePath(name)
+      if (!(name in to.paths)) {
+        await api.deletePath(name)
+        undo.push(() => api.addPath(name, from.paths[name]!))
+      }
     }
     const changed: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(to.global)) {

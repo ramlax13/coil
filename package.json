@@ -21,6 +21,8 @@
     "format:check": "prettier --check .",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:soak": "tsx packages/engine/test/soak.ts",
+    "demo:contribution": "tsx packages/engine/test/rehearse.ts",
     "check": "npm run typecheck && npm run lint && npm run test",
     "dev": "node tools/dev.mjs",
     "build": "npm run build -w @coil/desktop",

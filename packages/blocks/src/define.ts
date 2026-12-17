@@ -66,6 +66,8 @@ export interface PlanContext {
   upstream: string
   /** Video codec of the stream this block reads, when an encoder upstream fixes it. */
   upstreamVideoCodec?: VideoCodec
+  /** Whether a reader can advertise enhanced RTMP for a source of unknown codec. */
+  enhancedRtmp?: boolean
   /** How many audio tracks the stream this block reads carries. 1 for inputs. */
   upstreamAudioTracks: number
   /** For a filter: the picture format of the encoder it runs in. */
@@ -95,6 +97,7 @@ export interface BlockPlan {
     backupArgv?: Arg[]
     /** The process watches the stream for faults and reports them in its log. */
     watch?: boolean
+    alarmTiming?: { blackAfterSec: number; frozenAfterSec: number }
     restart: RestartPolicy
     needs?: string[]
   }
@@ -112,6 +115,13 @@ export interface BlockPlan {
     returnAfterSec: number
     /** Watch the main source for these faults and treat it as lost while one lasts. */
     watch?: { blackAfterSec: number; frozenAfterSec: number; silentAfterSec: number; silenceBelowDb: number }
+    /** Independently qualify the standby before an automatic take. */
+    watchBackup?: {
+      blackAfterSec: number
+      frozenAfterSec: number
+      silentAfterSec: number
+      silenceBelowDb: number
+    }
   }
   diagnostics?: Omit<Diagnostic, 'nodeId'>[]
 }

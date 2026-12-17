@@ -62,7 +62,8 @@ export class HubApi {
   async listPaths(): Promise<HubPathState[]> {
     const data = (await this.request('GET', '/v3/paths/list?itemsPerPage=1000')) as
       { items?: Record<string, unknown>[] } | undefined
-    return (data?.items ?? []).map((item) => ({
+    if (!Array.isArray(data?.items)) throw new HubApiError('No path list in hub response')
+    return data.items.map((item) => ({
       name: String(item.name),
       online: item.online === true,
       available: item.available === true || item.ready === true,

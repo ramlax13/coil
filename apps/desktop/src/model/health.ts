@@ -33,6 +33,11 @@ export function heldOutputs(
   isOutput: (nodeId: string) => boolean
 ): string[] {
   if (!snapshot || snapshot.status === 'idle') return []
+  if (snapshot.outputs)
+    return snapshot.outputs
+      .filter((o) => o.state === 'held')
+      .map((o) => o.nodeId)
+      .sort()
   return Object.values(snapshot.nodes)
     .filter((h) => h.off === 'self' && isOutput(h.nodeId))
     .map((h) => h.nodeId)

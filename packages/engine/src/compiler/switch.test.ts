@@ -224,6 +224,23 @@ describe('a Backup switch', () => {
     expect(codes(loop)).toContain('error:graph.cycle:sw')
   })
 
+  it('checks the backup independently and requires both media tracks', () => {
+    const plan = compile(
+      wired(
+        [ingest('cam'), ingest('spare'), sw({ verifyBackup: true, faultAfterSec: 4 }), enc(), out()],
+        ['cam>sw:main', 'spare>sw:backup', 'sw>enc', 'enc>out']
+      )
+    )
+    expect(plan.diagnostics).toEqual([])
+    expect(plan.switches![0]?.watcher).toBeUndefined()
+    expect(plan.switches![0]?.standby).toEqual({ watcher: 'watch:backup:sw', checkSec: 4 })
+    const standby = workerOf(plan, 'watch:backup:sw')
+    expect(standby.reads).toBe('src/spare')
+    expect(standby.switch).toBeUndefined()
+    expect(standby.alarmTiming).toEqual({ blackAfterSec: 4, frozenAfterSec: 4 })
+    expect(displayArgv(standby.argv).join(' ')).toContain('-map 0:v:0 -map 0:a:0 ')
+  })
+
   it('set to act on a bad picture or sound, gets a watcher on its main source and nothing else', () => {
     const plan = compile(
       wired(

@@ -2,6 +2,11 @@
 
 Edit the paths (and, for the multistream example, supply secrets) before running.
 
+For a local broadcast test, open [windows-contribution.json](windows-contribution.json). It uses SRT
+main, RTMP standby and three loopback receivers. Set `main_key` and `spare_key` and follow the
+[staffed rehearsal](../docs/windows-contribution.md#set-up-a-staffed-rehearsal). To have the
+test harness supply the senders and receivers, use `npm run demo:contribution` from the project root.
+
 - **file-to-hls.json**: loops a video file through an encoder and writes HLS to a folder. Needs no secrets.
 - **test-signal-with-graphics.json**: colour bars with a title, a clock and loudness control, encoded once and
   written as HLS. Needs no files and no secrets, so it is the quickest way to see a processing chain run.
