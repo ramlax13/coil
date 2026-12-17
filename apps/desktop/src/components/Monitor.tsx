@@ -125,7 +125,7 @@ function Preview({ nodeId }: { nodeId: string }) {
           </div>
         )}
         {live && (
-          <span className="absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300">
+          <span className="absolute top-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-300">
             LIVE
           </span>
         )}

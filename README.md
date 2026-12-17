@@ -14,6 +14,14 @@ destination that stops responding can reconnect while the others keep running.
 > actual receivers and keep an independent backup path. See [verified coverage](docs/handoff.md)
 > and [runtime design](docs/design/0001-runtime-architecture.md) for current limits.
 
+![Coil on Windows showing the selected amber standby path, moving test card and stereo levels](docs/failover-rehearsal.png)
+
+**Watch a switch in the editor.** After [setup](#quick-start), run `npm run desktop`. On an empty
+canvas choose **Load failover demo** and press **Start**. When both sources are ready, press
+**Cut main**. Watch the green route give way to amber and the colour bars change to a moving card.
+Press **Restore main** to see the four-second return hold. The [sample](examples/failover-rehearsal.json)
+uses two generated signals and a passive alarm. It opens no capture device and sends nothing off the machine.
+
 ## How it works
 
 ```
@@ -113,7 +121,9 @@ To build a folder you can copy to another Windows machine (no installer yet; tha
 npm run package
 ```
 
-The app is then in `apps/desktop/release/win-unpacked`.
+The unsigned app is in `apps/desktop/release/win-unpacked`. Keep the folder together. MediaMTX is
+included. The target machine needs FFmpeg and FFprobe. Use `npm run test:package:windows` to
+build and exercise the unpacked executable on a Windows desktop.
 
 You can also run a pipeline file without the editor. Copy [examples/file-to-hls.json](examples/file-to-hls.json),
 point `path` at a video file and `dir` at an existing folder, and:
@@ -333,8 +343,9 @@ receiver decoding, MPEG-TS timing checks and per-process resource samples.
 npm run test:desktop
 ```
 
-builds the desktop app and drives the real window end to end: keys, a pipeline, a reload, quit. It needs a
-display, so CI does not run it.
+builds the desktop app and checks its real window with synthetic signals. It tests the selected
+path, monitor pixels, stereo meters, encrypted keys, saved diagnostics, a held destination edit,
+reload and shutdown. It needs a display.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a block, and [docs/handoff.md](docs/handoff.md) for the
 state of the project and how work on it is done.

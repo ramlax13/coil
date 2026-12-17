@@ -108,6 +108,7 @@ export function DiagnosticsBar() {
   const onNodesChange = useStore((s) => s.onNodesChange)
   const nodes = useStore((s) => s.nodes)
   if (!diagnostics || diagnostics.length === 0) return null
+  if (!nodes.length && diagnostics.every((d) => d.code === 'graph.empty')) return null
 
   const focus = (nodeId: string) => {
     onNodesChange(nodes.map((n) => ({ type: 'select' as const, id: n.id, selected: n.id === nodeId })))

@@ -15,10 +15,11 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **Windows contribution** now includes flow-based switching, an optional standby quality check,
   receiver tests, a repeatable soak harness and an operator activity view. The editor requires Apply
   after changes to a held destination. Engine commands from the editor carry a plan ID (design §14.20).
-  Start with
+  Use **Load failover demo** on an empty canvas or start with
   [the rehearsal guide](windows-contribution.md).
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
+  Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
 - Development and the new receiver measurements used Windows. GitHub Actions also covers Linux.
 
 ## Read in this order
@@ -92,8 +93,9 @@ Read this list before telling anyone the product is ready.
 - Of the 501 npm packages installed, 499 carry permissive licences (MIT, ISC, Apache-2.0, BSD and similar) and
   two are under MPL-2.0, which asks only that changes to those two packages' own files be shared. None is GPL,
   and none is unlicensed.
-- No third-party binaries, fonts, images or media are stored here. MediaMTX and ffmpeg are downloaded or taken
-  from PATH. The only images are Coil's own logo and icons, drawn by `tools/brand.mjs`.
+- Dependencies and media executables are downloaded or taken from PATH. The repository includes
+  Coil's logo, its icons and a Windows screenshot of the synthetic rehearsal. The sample uses no
+  recordings or customer material.
 - Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 
 Still to do for a downloadable build: a third-party notices file listing the bundled packages' licences, and for

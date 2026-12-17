@@ -34,6 +34,9 @@ milestones.
 - **Operator actions (§14.20).** Compare the full settings of held blocks. A worker missing from
   the live diff can still send to the old address on Start. Check the reviewed plan ID inside the
   engine queue. Stats, a block ID or a document ID alone cannot identify the reviewed plan.
+- **Desktop rehearsal (§14.21).** Offer the guided cut only for the unchanged synthetic graph
+  with its single passive alarm. The packaged Windows smoke test also checks metadata, the icon
+  and the fetched MediaMTX files before opening the app.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,

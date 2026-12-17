@@ -382,10 +382,10 @@ function PipelinePanel() {
       <section className={SECTION}>
         <h3 className={HEADING}>Stream keys</h3>
         <p className="text-xs text-slate-400">
-          Keys are never written into the pipeline file, so a saved or exported pipeline is safe to share.{' '}
+          Enter keys in the designated fields. Check URLs and file paths before sharing a pipeline.{' '}
           {secretsPersist
-            ? 'They are stored encrypted on this computer.'
-            : 'They are kept in memory only: you will need to enter them again after restarting the app.'}
+            ? 'Saved keys are encrypted on this computer.'
+            : 'Keys stay in memory until you close the app. Enter them again after restarting.'}
         </p>
       </section>
       {commands && commands.length > 0 && (

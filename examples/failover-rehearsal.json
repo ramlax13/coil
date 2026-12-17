@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "id": "coil-local-failover",
+  "name": "Failover rehearsal",
+  "settings": {
+    "keepAliveOnSourceLoss": true
+  },
+  "nodes": [
+    {
+      "id": "bars",
+      "type": "input.testPattern",
+      "label": "Colour bars",
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "config": {
+        "pattern": "bars",
+        "width": 640,
+        "height": 360,
+        "fps": 30,
+        "tone": true,
+        "audioTrackCount": 1
+      }
+    },
+    {
+      "id": "main",
+      "type": "process.encode",
+      "label": "Main encoder",
+      "position": {
+        "x": 312,
+        "y": 0
+      },
+      "config": {
+        "width": 640,
+        "height": 360,
+        "fps": 30,
+        "videoBitrateKbps": 1100,
+        "preset": "ultrafast",
+        "keyframeIntervalSec": 1
+      }
+    },
+    {
+      "id": "standby",
+      "type": "input.testPattern",
+      "label": "Standby card",
+      "position": {
+        "x": 312,
+        "y": 238
+      },
+      "config": {
+        "pattern": "card",
+        "width": 640,
+        "height": 360,
+        "fps": 30,
+        "tone": true,
+        "audioTrackCount": 1
+      }
+    },
+    {
+      "id": "program",
+      "type": "switch.failover",
+      "label": "Program",
+      "position": {
+        "x": 664,
+        "y": 110
+      },
+      "config": {
+        "mode": "auto",
+        "switchAfterSec": 2,
+        "returnAfterSec": 4,
+        "switchOnFaults": false,
+        "verifyBackup": true,
+        "faultAfterSec": 3
+      }
+    },
+    {
+      "id": "watch",
+      "type": "output.alarm",
+      "label": "Signal check",
+      "position": {
+        "x": 976,
+        "y": 110
+      },
+      "config": {
+        "blackAfterSec": 3,
+        "frozenAfterSec": 0,
+        "silentAfterSec": 5,
+        "silenceBelowDb": -50
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "source",
+      "source": "bars",
+      "target": "main"
+    },
+    {
+      "id": "primary",
+      "source": "main",
+      "target": "program",
+      "targetHandle": "main"
+    },
+    {
+      "id": "secondary",
+      "source": "standby",
+      "target": "program",
+      "targetHandle": "backup"
+    },
+    {
+      "id": "monitor",
+      "source": "program",
+      "target": "watch"
+    }
+  ]
+}

@@ -1,5 +1,9 @@
 # Example pipelines
 
+Open [failover-rehearsal.json](failover-rehearsal.json) for a generated main feed, moving standby
+and local alarm. Press **Start**, select **Program**, then use **Cut main** and **Restore main**.
+The same example is available on an empty canvas. It needs no credentials or external receivers.
+
 Edit the paths (and, for the multistream example, supply secrets) before running.
 
 For a local broadcast test, open [windows-contribution.json](windows-contribution.json). It uses SRT

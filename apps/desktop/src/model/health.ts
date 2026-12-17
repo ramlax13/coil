@@ -30,6 +30,13 @@ export const lookOf = (state: NodeHealth['state'] | undefined, off?: NodeHealth[
 /** A switch doing its job on backup is distinct from a worker falling behind real time. */
 export function nodeLook(health?: NodeHealth): HealthLook {
   const look = lookOf(health?.state, health?.off)
+  if (
+    health?.state === 'running' &&
+    !health.off &&
+    health.selection?.active === 'main' &&
+    health.selection.mainReady
+  )
+    return { ...look, label: 'On main' }
   return health?.state === 'degraded' &&
     !health.off &&
     health.selection?.active === 'backup' &&

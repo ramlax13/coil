@@ -13,6 +13,7 @@ import { canConnect } from '../model/doc'
 import { appliedCanvas, routeClass } from '../model/routing'
 import { useStore } from '../store'
 import { BlockNode } from './BlockNode'
+import { EmptyCanvas } from './Rehearsal'
 
 const nodeTypes = { block: BlockNode }
 export const DRAG_TYPE = 'application/x-coil-block'
@@ -91,17 +92,7 @@ export function Canvas() {
     >
       <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#1e293b" />
       <Controls showInteractive={false} />
-      {nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="max-w-sm text-center text-slate-500">
-            <div className="text-lg font-medium text-slate-300">Start with an input</div>
-            <p className="mt-2 text-sm">
-              Add blocks from the left, then connect them left to right: an input, optionally an encoder, and
-              one or more outputs.
-            </p>
-          </div>
-        </div>
-      )}
+      {nodes.length === 0 && <EmptyCanvas />}
     </ReactFlow>
   )
 }

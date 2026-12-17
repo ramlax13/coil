@@ -68,6 +68,13 @@ export function headline(snapshot: EngineSnapshot | null): string {
   if (active.some((o) => o.state === 'impaired')) return 'Below real time'
   if (active.some((o) => o.state === 'waiting' || o.state === 'starting')) return 'Waiting for output'
   if (active.some((o) => o.state === 'backup')) return 'On backup'
+  // A switch can feed only a passive alarm, as in the local rehearsal.
+  if (!outputs.length && Object.values(snapshot.nodes).some((n) => n.selection?.active === 'backup'))
+    return Object.values(snapshot.nodes).some(
+      (n) => n.selection?.active === 'backup' && !n.selection.backupReady
+    )
+      ? 'Backup unavailable'
+      : 'On backup'
   if (Object.values(snapshot.nodes).some((n) => n.selection?.active === 'main' && !n.selection.backupReady))
     return 'Backup unavailable'
   if (!active.length && outputs.length) return snapshot.outputsHeld ? 'Preview' : 'Outputs off'

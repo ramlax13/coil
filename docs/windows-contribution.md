@@ -7,6 +7,22 @@ is safe to use. Then restore main and check that Coil waits before returning.
 This is a local engineering rehearsal for the alpha. Keep an independent transmission path and an
 operator at the receiving end before using a new build on a show.
 
+## Try the desktop controls
+
+After [setup](../README.md#quick-start), open Coil with `npm.cmd run desktop`. On an empty, stopped
+canvas, choose **Load failover demo**. Alternatively, open [the sample](../examples/failover-rehearsal.json)
+and select **Program**. No source starts until you press Start.
+
+1. Press **Start**. Check the colour bars and both meters. Wait for the moving standby to qualify.
+2. Press **Cut main**. This stops the Main encoder. Observe the two-second loss hold, the amber route
+   to Program, the moving standby picture and the stereo levels.
+3. Press **Restore main**. Watch the switch wait for four steady seconds of main before returning.
+4. Press **Stop**. The demo uses a passive alarm as its only output. The hands-on test checks the
+   switch and monitor. Use the receiver test below to measure actual network outputs.
+
+Editing the blocks or connections removes the rehearsal controls. Check the pipeline and its
+destinations before starting an edited copy.
+
 ## Run the loopback test
 
 Use Node.js 22.12 or newer, FFmpeg and FFprobe from the same build, and a checkout with the lockfile.

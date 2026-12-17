@@ -30,7 +30,8 @@
     "build:desktop": "npm run build:desktop -w @coil/desktop",
     "desktop": "npm run build:desktop && npm run start -w @coil/desktop",
     "package": "npm run build:desktop && npm run package -w @coil/desktop",
-    "test:desktop": "npm run build:desktop && node tools/desktop-smoke.mjs"
+    "test:desktop": "npm run build:desktop && node tools/desktop-smoke.mjs",
+    "test:package:windows": "npm run package && node tools/desktop-smoke.mjs --exe apps/desktop/release/win-unpacked/Coil.exe"
   },
   "license": "AGPL-3.0-only",
   "repository": {

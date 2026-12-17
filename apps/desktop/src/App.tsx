@@ -6,12 +6,14 @@ import { Palette } from './components/Palette'
 import { ChangesBar, DiagnosticsBar, HoldBar, Toasts } from './components/StatusBars'
 import { Toolbar } from './components/Toolbar'
 import { OutputStrip } from './components/Operations'
+import { RehearsalBar } from './components/Rehearsal'
 import { useStore } from './store'
 
 export function App() {
   const start = useStore((s) => s.start)
   const loaded = useStore((s) => s.loaded)
   const connected = useStore((s) => s.connected)
+  const docId = useStore((s) => s.meta.id)
   useEffect(() => start(), [start])
 
   if (!loaded) {
@@ -29,6 +31,7 @@ export function App() {
         <OutputStrip />
         <HoldBar />
         <ChangesBar />
+        <RehearsalBar key={docId} />
         <div className="flex min-h-0 flex-1">
           <Palette />
           <main className="flex min-w-0 flex-1 flex-col">

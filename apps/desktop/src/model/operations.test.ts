@@ -56,6 +56,19 @@ function snapshot(state: OutputHealth['state']): EngineSnapshot {
   }
 }
 
+it('reports the switch when the only downstream block is a passive alarm', () => {
+  const sample = snapshot('running')
+  sample.outputs = []
+  sample.nodes.program = {
+    nodeId: 'program',
+    state: 'degraded',
+    selection: { active: 'backup', mainReady: false, backupReady: true, mode: 'auto' }
+  }
+  expect(headline(sample)).toBe('On backup')
+  sample.nodes.program.selection!.backupReady = false
+  expect(headline(sample)).toBe('Backup unavailable')
+})
+
 it('uses applied destinations even after the editor canvas is cleared', () => {
   const applied = snapshot('held')
   expect(heldOutputs(applied, () => false)).toEqual([sensitive])

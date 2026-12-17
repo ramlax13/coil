@@ -906,3 +906,13 @@ The focused source-switch, alarm and caption tests passed with FFmpeg 8.0 full a
 **Endurance diagnostics.** A failed Windows run lost the original program PID before resource sampling and aborted without its last readings. The first fault now preserves up to eight recent observations, including both source clocks, ahead of any resource query. A deliberate SRT sender cutoff produced a failed finish record identifying the missing processes. The report contains synthetic roles and measurements only.
 
 **Limits.** Plan IDs protect the editor's reviewed commands. A client that omits the optional guard still acts on the last applied plan. This is not a multi-user lock. The receiver measurements use local software decoders.
+
+### 14.21 A local desktop rehearsal and the Windows package (2026-12-17)
+
+**Built.** Load failover demo opens [the editable example](../../examples/failover-rehearsal.json) from a stopped, empty canvas. Start is explicit. It generates SMPTE colour bars at 640 × 360 with stereo tone, encodes them as the main feed and checks a moving test card as standby. A passive Stream alarm watches the selection. Frozen-picture detection is off on that alarm because the bars are intentionally still. The guided cut stops the actual Main encoder. Restore starts it again. Changes to media settings, blocks or wiring remove the guide. The guide also checks that the running pipeline has no destinations before operating the encoder.
+
+**Windows package.** With resource editing disabled, File Properties identified Coil.exe as Electron 45.3.1. Using [electron-builder's Windows signing setting](https://www.electron.build/v26/docs/api/app-builder-lib.interface.windowsconfiguration/#signexecutable) keeps this build unsigned while retaining resources. The rebuilt executable reports Coil, The Coil authors and file version 2.0.0-alpha.0. All seven icon images from 16 through 256 pixels were present. The packaged MediaMTX executable and licence matched the fetched copies by SHA-256.
+
+**Tested.** The Windows smoke test checks that loading the demo starts nothing, both audio meters are present, the selected input changes, preview pixels move on backup and the original bars return. It also runs the separate HLS and encrypted-key checks in a disposable profile. The [README screenshot](../failover-rehearsal.png) comes from this unpacked Windows build with generated media.
+
+**Limits.** This local run does not exercise a physical encoder, a hardware receiver, a signed installer or another machine. The demo switch has an alarm downstream. Use the [contribution rehearsal](../windows-contribution.md) to test a program encoder and three actual senders.
