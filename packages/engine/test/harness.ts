@@ -71,8 +71,9 @@ const exec = (
   })
 
 /** A short H.264 + AAC clip, 640x360 at 30 fps: what a file input would be given. */
-export async function makeClip(dir: string, seconds = 6): Promise<string> {
+export async function makeClip(dir: string, seconds = 6, cbrKbps?: number): Promise<string> {
   const file = join(dir, 'clip.mp4')
+  const rate = `${cbrKbps}k`
   const r = await exec(FFMPEG, [
     '-hide_banner',
     '-loglevel',
@@ -92,6 +93,7 @@ export async function makeClip(dir: string, seconds = 6): Promise<string> {
     'libx264',
     '-preset',
     'ultrafast',
+    ...(cbrKbps ? ['-b:v', rate, '-maxrate', rate, '-bufsize', rate, '-x264-params', 'nal-hrd=cbr'] : []),
     '-g',
     '30',
     '-pix_fmt',
@@ -581,8 +583,14 @@ export const allRunning = (engine: Engine, ids: string[]): boolean => {
  */
 export async function freezableProxy(
   targetPort: number
-): Promise<{ port: number; freeze: () => void; close: () => void }> {
+): Promise<{ port: number; freeze: () => void; restore: () => void; close: () => void }> {
   const pairs: { client: Socket; upstream: Socket }[] = []
+  const disconnect = () => {
+    for (const { client, upstream } of pairs.splice(0)) {
+      client.destroy()
+      upstream.destroy()
+    }
+  }
   let frozen = false
   const server = createServer((client) => {
     const upstream = connect(targetPort, '127.0.0.1')
@@ -608,11 +616,12 @@ export async function freezableProxy(
         client.pause()
       }
     },
+    restore: () => {
+      disconnect()
+      frozen = false
+    },
     close: () => {
-      for (const { client, upstream } of pairs) {
-        client.destroy()
-        upstream.destroy()
-      }
+      disconnect()
       server.close()
     }
   }

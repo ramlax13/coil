@@ -333,6 +333,14 @@ with encoders, outputs, the hub and destinations killed or frozen along the way.
 fetched MediaMTX. Set `COIL_SKIP_SCREEN=1` to omit the Windows screen-capture test.
 
 ```bash
+npm run test:network
+```
+
+exercises [destination isolation](docs/windows-contribution.md#interrupt-one-destination) with a
+blocked RTMP receiver, dropped and delayed SRT datagrams and a complete SRT outage. It uses generated
+signals and local sockets. The same tests run in the integration suite.
+
+```bash
 npm run test:soak -- --seconds 43200 --report coil-soak-12h.ndjson
 ```
 

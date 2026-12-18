@@ -178,7 +178,8 @@ export async function contribution(
   switchAfterSec = 2,
   primary: 'srt' | 'udp' = 'srt',
   profile: Profile = '360p',
-  verifyBackup = false
+  verifyBackup = false,
+  routeSrtOutput?: (receiverPort: number) => Promise<number>
 ) {
   const { width, height, fps, kbps, preset } = PROFILES[profile]
   const tmp = tempDir('contribution')
@@ -199,6 +200,7 @@ export async function contribution(
   try {
     const udpPort = await udp.listen()
     const platform = (receiver = await Platform.start(tmp.dir))
+    const srtPort = routeSrtOutput ? await routeSrtOutput(platform.srtPort) : platform.srtPort
     const mainPort = await freeUdpPort()
     const doc = {
       schemaVersion: 1,
@@ -245,7 +247,7 @@ export async function contribution(
         {
           id: 'srt',
           type: 'output.srt',
-          config: { host: '127.0.0.1', port: platform.srtPort, streamId: 'publish:live/srt', ...PROGRAM }
+          config: { host: '127.0.0.1', port: srtPort, streamId: 'publish:live/srt', ...PROGRAM }
         },
         {
           id: 'udp',

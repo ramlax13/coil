@@ -13,7 +13,8 @@ design section that describes it.
 The current launch priority is Windows contribution and failover over SRT, RTMP and UDP.
 The local transport lab, held destination checks and controls tied to the applied pipeline are built
 (design §14.19 and §14.20). The editor also has a local cut-and-return rehearsal and the unpacked
-Windows app has a package check (§14.21). The following checks remain.
+Windows app has a package check (§14.21). Local destination tests cover SRT delay, burst loss
+and outage plus a blocked RTMP receiver (§14.22). The following checks remain.
 
 | Priority | Work                                                                                                        | Evidence needed                                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

@@ -916,3 +916,19 @@ The focused source-switch, alarm and caption tests passed with FFmpeg 8.0 full a
 **Tested.** The Windows smoke test checks that loading the demo starts nothing, both audio meters are present, the selected input changes, preview pixels move on backup and the original bars return. It also runs the separate HLS and encrypted-key checks in a disposable profile. The [README screenshot](../failover-rehearsal.png) comes from this unpacked Windows build with generated media.
 
 **Limits.** This local run does not exercise a physical encoder, a hardware receiver, a signed installer or another machine. The demo switch has an alarm downstream. Use the [contribution rehearsal](../windows-contribution.md) to test a program encoder and three actual senders.
+
+### 14.22 Loss and recovery at a single destination (2026-12-18)
+
+**Built.** `npm run test:network` uses the same two tests as the integration suite. The SRT exercise inserts a loopback UDP hop on one output of the contribution graph. It requests 10–18 ms delay in each direction, drops single datagrams and pairs, then cuts the whole path for at least 15 seconds. The RTMP and UDP receivers stay connected. Assertions cover the reference colour, motion, tone, output state, worker identity, UDP continuity and timestamp order. Only the SRT decoder reconnects.
+
+**Measured.** Single Windows runs with FFmpeg 9.1 and MediaMTX v1.21.2. Drops are out of forward datagrams of at least 1,000 bytes. Retry time starts at the cut. Picture and sound time start when the path reopens and include joining the returned program. Audio is classified in 500 ms windows.
+
+| Format | Drops / eligible | Pairs | Retry | Picture | Tone | Longest UDP gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 360p29.97 | 46 / 3,361 | 6 | 5.343 s | 1.953 s | 1.954 s | 92 ms |
+| 720p59.94 | 190 / 13,431 | 26 | 5.431 s | 2.502 s | 2.491 s | 100 ms |
+| 1080p59.94 | 294 / 20,639 | 41 | 5.357 s | 2.264 s | 1.798 s | 163 ms |
+
+**Blocked RTMP receiver.** A Linux run took 20.754 seconds between pausing the relay and losing the sender PID, beyond the 20-second limit. The old check never timed the last FFmpeg advance separately. OS buffers can still accept data after a receiver stops reading. The regression test now uses an 8 Mb/s fixture, retains the 20-second limit and separately requires exit within 10 seconds of the last media advance. It checks a stall warning and fresh delivery after a single retry. On Windows the first two measurements were 10.083 / 9.670 seconds with FFmpeg 9.1 and 10.210 / 9.719 seconds with 8.0. Production timeouts are unchanged.
+
+**Limits.** A stream can remain trapped in buffers for longer at low rates. Timing this test does not establish a bound for all bitrates. The injected delays are timer requests. Off-machine round-trip time, available bandwidth, hardware-decoder behaviour, lip sync and packet loss on the input still need a facility rehearsal.

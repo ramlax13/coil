@@ -65,6 +65,30 @@ starts at seven seconds or later, a sender restarts, the UDP receive gap reaches
 program fails the media and continuity checks. These are local regression limits. Set tighter limits
 where required by the receiving network. Read the measured gaps even when the run passes.
 
+## Interrupt one destination
+
+Run `npm.cmd run test:network` to exercise two independent faults on loopback. There is no firewall
+change. Neither test opens a capture device or needs access to a platform account.
+
+1. **Blocked RTMP receiver.** A relay stops reading but leaves its TCP socket open. The sender can
+   continue filling socket buffers for a while. The test times both the wait since the relay stopped
+   reading and the wait since FFmpeg last advanced. It checks the stall indication, the 10-second
+   watchdog target, a single restart and new bytes after the relay reopens.
+2. **Impaired SRT destination.** A local UDP relay requests 10–18 ms of delay in each direction. It
+   drops every 97th forward datagram of at least 1,000 bytes, plus pairs at counts 500–501, 1000–1001
+   and so on. The receiver must sustain the moving reference picture and 440 Hz tone without a sender
+   restart. The relay then blocks all SRT traffic for at least 15 seconds. Coil must report a retry,
+   the receiver must lose the stream and the program must return after the relay reopens.
+
+The RTMP and UDP decoders stay connected during the SRT outage. Only the SRT read path gets a fresh
+decoder, after at least 64,000 bytes reach the platform. Recovery times include that join. An audio
+reading represents half a second of PCM. Packet counts exclude small datagrams during the loss phase.
+The relay's timer requests are not measurements of network latency.
+
+The SRT test uses 360p29.97 by default. To run the same test at 720p59.94 or 1080p59.94, launch
+`npm.cmd run test:network` with `COIL_TEST_PROFILE` set to `720p` or `1080p` in a separate PowerShell
+session. Record the measured times alongside the host load and receiver versions.
+
 ## Set up a staffed rehearsal
 
 Open [the Windows example](../examples/windows-contribution.json) in the editor. It uses loopback addresses

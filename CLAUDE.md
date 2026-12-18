@@ -37,6 +37,9 @@ milestones.
 - **Desktop rehearsal (§14.21).** Offer the guided cut only for the unchanged synthetic graph
   with its single passive alarm. The packaged Windows smoke test also checks metadata, the icon
   and the fetched MediaMTX files before opening the app.
+- **Network tests (§14.22).** A paused TCP receiver and a frozen FFmpeg clock are two distinct
+  events. Measure both. After a destination outage, prove the receiver gets new media and keep
+  decoders on unaffected paths connected throughout the exercise.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,

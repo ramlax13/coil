@@ -201,7 +201,14 @@ export function monitorPictures(receiver: Platform, socket: Socket) {
   })
   return {
     readings,
-    pids: Object.values(channels).map((d) => d.pid),
+    get pids() {
+      return Object.values(channels).map((d) => d.pid)
+    },
+    // Used only after a deliberate receiver outage. Leave the two peer decoders connected.
+    async reconnectSrt() {
+      await channels.srt.close()
+      channels.srt = decoder(receiver.reading('srt'))
+    },
     async expectTone(expected: number) {
       try {
         await waitFor(
