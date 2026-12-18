@@ -133,30 +133,26 @@ describe('audio tracks, end to end', () => {
       config: { url: platform.server(), streamKey: { $secret: id } }
     })
     const udpPort = await freeUdpPort()
-    const result = await engine.apply(
-      {
-        schemaVersion: 1,
-        id: 'it-tracks-one',
-        nodes: [
-          file('spanish', 'spa'),
-          file('third', '3'),
-          file('german', 'deu'),
-          // Listens on a port nothing sends to: there only to be a source that is in use.
-          { id: 'feed', type: 'input.udp', config: { port: udpPort, exposure: 'local' } },
-          to('out-spa'),
-          to('out-third'),
-          to('out-deu'),
-          to('out-feed')
-        ],
-        edges: [
-          { id: 'a', source: 'spanish', target: 'out-spa' },
-          { id: 'b', source: 'third', target: 'out-third' },
-          { id: 'c', source: 'german', target: 'out-deu' },
-          { id: 'd', source: 'feed', target: 'out-feed' }
-        ]
-      },
-      { 'out-spa': 'spa', 'out-third': 'third', 'out-deu': 'deu', 'out-feed': 'feed' }
-    )
+    const live = {
+      schemaVersion: 1,
+      id: 'it-tracks-one',
+      nodes: [
+        file('spanish', 'spa'),
+        file('third', '3'),
+        // Listens on a port nothing sends to: there only to be a source that is in use.
+        { id: 'feed', type: 'input.udp', config: { port: udpPort, exposure: 'local' } },
+        to('out-spa'),
+        to('out-third'),
+        to('out-feed')
+      ],
+      edges: [
+        { id: 'a', source: 'spanish', target: 'out-spa' },
+        { id: 'b', source: 'third', target: 'out-third' },
+        { id: 'd', source: 'feed', target: 'out-feed' }
+      ]
+    }
+    const secrets = { 'out-spa': 'spa', 'out-third': 'third', 'out-deu': 'deu', 'out-feed': 'feed' }
+    const result = await engine.apply(live, secrets)
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true)
     await explainOnFailure(
       engine,
@@ -169,11 +165,33 @@ describe('audio tracks, end to end', () => {
     expect(tones(await audioTracksOf(platform.reading('spa')))).toEqual([880])
     expect(tones(await audioTracksOf(platform.reading('third')))).toEqual([1320])
 
-    // The clip has no German track: the source fails and reports ffmpeg's reason, rather than
-    // carrying on with some other track.
-    await waitFor('the missing track to be reported', () =>
-      /matches no streams/.test(worker(engine.getSnapshot(), 'source:german').lastExit?.message ?? '')
+    // The clip has no German track. Catch that before changing the two live feeds.
+    const before = engine.getSnapshot()
+    const previous = [await platform.bytes('spa'), await platform.bytes('third')]
+    const candidate = {
+      ...live,
+      nodes: [...live.nodes, file('german', 'deu'), to('out-deu')],
+      edges: [...live.edges, { id: 'c', source: 'german', target: 'out-deu' }]
+    }
+    const rejected = await engine.apply(candidate, secrets)
+    expect(rejected.ok).toBe(false)
+    expect(rejected.diagnostics).toContainEqual(
+      expect.objectContaining({
+        severity: 'error',
+        code: 'file.missingTrack',
+        nodeId: 'german',
+        field: 'audioTracks'
+      })
     )
+    expect(engine.getSnapshot().planId).toBe(before.planId)
+    expect(engine.getSnapshot().workers.some((w) => w.id === 'source:german')).toBe(false)
+    await waitFor(
+      'both live feeds to advance after the refused edit',
+      async () =>
+        (await platform.bytes('spa')) > previous[0]! && (await platform.bytes('third')) > previous[1]!
+    )
+    for (const id of ['source:spanish', 'source:third', 'egress:out-spa', 'egress:out-third'])
+      expect(worker(engine.getSnapshot(), id).pid, id).toBe(worker(before, id).pid)
     expect(await platform.receiving('deu')).toBe(false)
 
     // A file can be looked at while it plays. A UDP port has one listener, and the pipeline is it.

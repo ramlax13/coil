@@ -17,6 +17,9 @@ work has been done so far. Keep it current: when one of these facts changes, cha
   after changes to a held destination. Engine commands from the editor carry a plan ID (design §14.20).
   Use **Load failover demo** on an empty canvas or start with
   [the rehearsal guide](windows-contribution.md).
+- **File inputs** use FFprobe for connected recordings before Start and Apply. MPEG-TS with AAC
+  travels to the hub over SRT. Video-only recordings require an explicit silent stereo choice.
+  A failed header or track check preserves the running program (§14.23).
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.

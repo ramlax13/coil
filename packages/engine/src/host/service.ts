@@ -139,8 +139,8 @@ export class HostService {
       const secrets = this.opts.secrets.all()
       // Include the pre-start checks (missing file, missing key, port in use), so the editor can show
       // what would block Start before the user presses it.
-      const diagnostics = await this.opts.engine.preflight(doc, secrets)
-      const result = this.opts.engine.plan(doc, secrets)
+      const result = await this.opts.engine.reviewPlan(doc, secrets)
+      const { diagnostics } = result
       return {
         planId,
         plan: result.plan,

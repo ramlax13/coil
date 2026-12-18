@@ -19,7 +19,7 @@ and outage plus a blocked RTMP receiver (§14.22). The following checks remain.
 | Priority | Work                                                                                                        | Evidence needed                                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | 1        | Run the [facility rehearsal](windows-contribution.md) through independent real receivers and impaired links | Per-route switch timing, a return feed, lip sync, caption and transport measurements       |
-| 2        | Address the remaining source format limits and qualify the fallback                                         | Missing audio, changes of cadence, transport-stream files and repeated reconnects          |
+| 2        | Qualify incoming source formats and fallback                                                                | Missing live audio, changes of cadence, damaged files and repeated reconnects              |
 | 3        | Extend the twelve-hour harness to a full-day production load and ten outputs                                | Memory, handles, drift, log and resource trends under real destination load                |
 | 4        | Package and sign a Windows candidate                                                                        | Owner decisions in [handoff.md](handoff.md), SBOM and a clean-machine install and rollback |
 | 5        | Add operator resource views and external alarms                                                             | CPU and GPU cost per worker, sustained drop alerts and a tested notification path          |
@@ -29,10 +29,10 @@ and outage plus a blocked RTMP receiver (§14.22). The following checks remain.
 Recorded in [design §14.3](design/0001-runtime-architecture.md#143-known-limitations) when they were found. They
 are listed here too because they are the first item above.
 
-- **A source with no sound** gives a stream with no audio track, which does not match the fallback slate. The
-  camera and screen inputs add silence for this reason; file, address and ingest inputs do not
-- **A file whose audio is ADTS AAC inside MPEG-TS** cannot be published to the hub as it is. A look at the file
-  before start, and a fix-up or a clear message, is the remedy
+- **Live sources without audio** may disagree with the fallback layout. Camera and screen inputs add
+  silence when no audio device is selected. File inputs now check the header and require explicit
+  consent to supply silence. They handle AAC in MPEG-TS through a local SRT hop (§14.23).
+  Live ingest, UDP and pulled sources still need a matching stream from the sender.
 - **Enhanced RTMP interoperability** needs verification on platform receivers. Direct HEVC delivery
   through the local enhanced RTMP receiver works with compatible FFmpeg builds (design §14.19)
 - **A file that is not looping** ends, and a pipeline with an Encoder then shows the slate until it is stopped

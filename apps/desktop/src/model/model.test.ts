@@ -56,7 +56,12 @@ describe('generated forms', () => {
       slateImage: 'path',
       slateBeforeStart: 'boolean'
     })
-    expect(kinds(fileInput)).toEqual({ path: 'path', loop: 'boolean', audioTracks: 'tracks' })
+    expect(kinds(fileInput)).toEqual({
+      path: 'path',
+      loop: 'boolean',
+      audioTracks: 'tracks',
+      allowSilentVideo: 'boolean'
+    })
     expect(kinds(rtmpListenInput)).toEqual({
       port: 'number',
       exposure: 'select',
@@ -89,7 +94,7 @@ describe('generated forms', () => {
 
   it('writes defaults into a new block and reports what is still missing', () => {
     expect(defaultConfig(encodeBlock)).toEqual(encodeBlock.config.parse({}))
-    expect(defaultConfig(fileInput)).toEqual({ loop: true, audioTracks: '1' })
+    expect(defaultConfig(fileInput)).toEqual({ loop: true, audioTracks: '1', allowSilentVideo: false })
     expect(Object.keys(fieldErrors(fileInput, defaultConfig(fileInput)))).toEqual(['path'])
     expect(fieldErrors(fileInput, { path: 'C:\\a.mp4', loop: true })).toEqual({})
     expect(fieldErrors(encodeBlock, { ...defaultConfig(encodeBlock), width: 1281 })).toHaveProperty('width')

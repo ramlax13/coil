@@ -318,6 +318,69 @@ try {
   await click('Stop')
   await waitFor('demo stopped', async () => (await app.rpc('state.get')).snapshot.status === 'idle')
 
+  // A missing track must block Start until an operator explicitly chooses silence.
+  const clip = join(workDir, 'video-only.mp4')
+  execFileSync(
+    process.env.COIL_FFMPEG || 'ffmpeg',
+    [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=320x180:r=30',
+      '-t',
+      '2',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      clip
+    ],
+    { windowsHide: true, timeout: 15000 }
+  )
+  const videoDoc = {
+    ...doc,
+    id: 'video-only',
+    nodes: [
+      { ...doc.nodes[0], type: 'input.file', config: { path: clip, audioTracks: '1', loop: true } },
+      ...doc.nodes.slice(1)
+    ]
+  }
+  await app.rpc('doc.save', { doc: videoDoc })
+  await app.send('Page.reload')
+  await waitFor('video-only warning', () =>
+    app.evaluate(`document.body.innerText.includes('This file has no audio.')`)
+  )
+  check(!(await enabled('Start')) && !(await enabled('Preview')), 'a file without sound requires a decision')
+  await app.evaluate(`document.querySelector('.react-flow__node[data-id="bars"]').click()`)
+  await waitFor('silent stereo option', () =>
+    app.evaluate(`!!document.getElementById('bars-allowSilentVideo')`)
+  )
+  check(
+    await app.evaluate(`!document.getElementById('bars-allowSilentVideo').checked`),
+    'silence is off by default'
+  )
+  await app.evaluate(`document.getElementById('bars-allowSilentVideo').click()`)
+  await waitFor(
+    'silent stereo choice reviewed',
+    async () =>
+      (await enabled('Start')) &&
+      (await app.evaluate(`document.body.innerText.includes('Coil will supply silent stereo')`))
+  )
+  await waitFor(
+    'silent stereo choice saved',
+    async () =>
+      (await app.rpc('state.get')).doc?.nodes.find((n) => n.id === 'bars')?.config.allowSilentVideo === true
+  )
+  const reviewed = await app.rpc('engine.plan', { doc: (await app.rpc('state.get')).doc })
+  check(
+    reviewed.commands.find((w) => w.id === 'source:bars')?.command.includes('anullsrc=r=48000:cl=stereo'),
+    'the reviewed command includes the approved stereo source'
+  )
+  await screenshot('.video-only.png')
+
   // --- keys ---
   let state = await app.rpc('state.get')
   check(state.secretsPersist === true, 'keys will be kept across restarts (OS encryption is available)')

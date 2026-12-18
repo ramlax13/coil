@@ -56,6 +56,12 @@ export interface FilterStep {
   needs?: string[]
 }
 
+/** File properties known after a local header check, before any live worker is stopped. */
+export interface FileMedia {
+  transportStream: boolean
+  audio: readonly { language?: string }[]
+}
+
 /** What the compiler hands a block when asking it for its part of the plan. */
 export interface PlanContext {
   nodeId: string
@@ -68,6 +74,8 @@ export interface PlanContext {
   upstreamVideoCodec?: VideoCodec
   /** Whether a reader can advertise enhanced RTMP for a source of unknown codec. */
   enhancedRtmp?: boolean
+  /** Keyed by absolute path. A dry plan for a new file can precede its preflight. */
+  files?: ReadonlyMap<string, FileMedia>
   /** How many audio tracks the stream this block reads carries. 1 for inputs. */
   upstreamAudioTracks: number
   /** For a filter: the picture format of the encoder it runs in. */

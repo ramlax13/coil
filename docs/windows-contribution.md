@@ -89,6 +89,17 @@ The SRT test uses 360p29.97 by default. To run the same test at 720p59.94 or 108
 `npm.cmd run test:network` with `COIL_TEST_PROFILE` set to `720p` or `1080p` in a separate PowerShell
 session. Record the measured times alongside the host load and receiver versions.
 
+## Use a recording as standby
+
+Choose a finished local file, click **Detect tracks** and confirm both the order and number of audio
+tracks against the main source. The File block checks the header, including MPEG-TS recordings with AAC.
+If two tracks use the same language code, select by number. Verify the actual output before taking it.
+
+For a video-only standby, Coil blocks Start and Apply until you explicitly enable **Supply silent
+stereo for video-only files** with **Audio tracks** set to `1`. This adds silence for a one-track
+layout. A standby that must pass a sound check needs real audio. A header inspection cannot detect a
+corrupt section later in the recording. Play the complete file before relying on it.
+
 ## Set up a staffed rehearsal
 
 Open [the Windows example](../examples/windows-contribution.json) in the editor. It uses loopback addresses

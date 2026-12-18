@@ -274,6 +274,13 @@ carried through.
   swaps the first two. An ingest block has _Audio tracks sent_ instead, since the sender decides.
   **Detect tracks**, under the field, asks the file, address or stream what it holds and lists its tracks with
   their language, codec and channels; click a track to bring it in or leave it out.
+- **For a File input**, Coil checks the recording with FFprobe before applying it. A missing track or
+  an ambiguous language blocks the change. Use the track number for a language shared by two tracks.
+  For an intentionally video-only clip, leave **Audio tracks** at `1` and turn on **Supply silent
+  stereo for video-only files**. Coil warns about the silence and supplies a 48 kHz stereo track.
+  A backup checked for sound will still fail a silence check.
+- **MPEG-TS recordings** use a local SRT connection to carry their original picture and audio into the
+  hub. The container is detected from the file contents, so renaming a file is unnecessary.
 - **An Encoder** encodes every track it is given, each with the same settings and the same sound blocks.
 - **At an output**, MPEG-TS (SRT, UDP), RTSP and recordings can send `all` tracks or a list such as `2, 1`, and
   label them with languages (`eng, spa`). RTMP and HLS outputs take one track; _Audio track_ says which. So one

@@ -26,6 +26,8 @@ import { defaultStateDir, resolveBinaries } from './binaries'
 import type { BinaryPaths } from './binaries'
 import { listCaptureDevices } from './devices'
 import { deliveryOf } from './delivery'
+import { checkFiles, filesUnchanged } from './file-media'
+import type { CheckedFiles } from './file-media'
 import { compile, hashOf } from './compiler/compile'
 import {
   checkStandby,
@@ -137,6 +139,7 @@ export class Engine {
   private readonly stateDir: string
   private readonly binaries: BinaryPaths
   private enhancedRtmp = true
+  private files: CheckedFiles = new Map()
   private readonly spawn: SpawnFn
   private readonly redactor = new Redactor()
   private readonly logs: LogBook
@@ -301,19 +304,33 @@ export class Engine {
       return { plan: { hubPaths: [], workers: [], diagnostics: [] }, diagnostics: parsed.diagnostics }
     // Blocks that are switched off stay off across an edit, so they are no part of what it changes.
     const off = offNodes(parsed.doc, this.run)
-    const plan = compile(parsed.doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
-    if (hasErrors(plan.diagnostics)) return { plan, diagnostics: plan.diagnostics }
+    const plan = compile(parsed.doc, {
+      held: new Set(off.keys()),
+      enhancedRtmp: this.enhancedRtmp,
+      files: this.files
+    })
+    return this.describePlan(parsed.doc, plan, off, secrets, plan.diagnostics)
+  }
+
+  private describePlan(
+    doc: PipelineDoc,
+    plan: RunPlan,
+    off: ReadonlyMap<string, OffReason>,
+    secrets: Secrets,
+    diagnostics: Diagnostic[]
+  ): PlanResult {
+    if (hasErrors(plan.diagnostics)) return { plan, diagnostics }
     try {
       const running = withoutOff(plan, off)
       const setup = this.buildSetup(running, secrets, this.runtime ?? PLACEHOLDER_RUNTIME)
       return {
         plan,
-        diagnostics: plan.diagnostics,
-        diff: this.compare(this.identify(running, secrets, setup), parsed.doc, plan, off)
+        diagnostics,
+        diff: this.compare(this.identify(running, secrets, setup), doc, plan, off)
       }
     } catch {
       // A secret is missing, so identities cannot be computed. preflight() reports which.
-      return { plan, diagnostics: plan.diagnostics }
+      return { plan, diagnostics }
     }
   }
 
@@ -327,16 +344,49 @@ export class Engine {
     secrets: Secrets = {},
     outputs: RunState['outputs'] = 'run'
   ): Promise<Diagnostic[]> {
+    return (await this.reviewPlan(rawDoc, secrets, outputs)).diagnostics
+  }
+
+  /** The editor needs the commands and diff from the same file inspection as the diagnostics. */
+  async reviewPlan(
+    rawDoc: unknown,
+    secrets: Secrets,
+    outputs: RunState['outputs'] = 'run'
+  ): Promise<PlanResult> {
     const parsed = parseDoc(rawDoc)
-    if (!parsed.ok) return parsed.diagnostics
+    if (!parsed.ok)
+      return { plan: { hubPaths: [], workers: [], diagnostics: [] }, diagnostics: parsed.diagnostics }
     const off = offNodes(parsed.doc, this.current ? this.run : { outputs, overrides: new Map() })
-    await this.detectRtmp()
-    const plan = compile(parsed.doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
-    if (hasErrors(plan.diagnostics)) return plan.diagnostics
-    return [
-      ...plan.diagnostics,
-      ...softenOff(await preflight(parsed.doc, plan, this.preflightContext(secrets)), off)
-    ]
+    const { plan, diagnostics } = await this.checkedPlan(parsed.doc, secrets, off, false)
+    return this.describePlan(parsed.doc, plan, off, secrets, diagnostics)
+  }
+
+  /** Preflight and Apply must plan the same transport and tracks. Stopping a block must
+   * still work after a disk has gone away, without inspecting the source again. */
+  private async checkedPlan(
+    doc: PipelineDoc,
+    secrets: Secrets,
+    off: ReadonlyMap<string, OffReason>,
+    stopOnly: boolean
+  ) {
+    if (!stopOnly) await this.detectRtmp()
+    const opts = { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp }
+    let files: CheckedFiles = stopOnly ? this.files : new Map()
+    let plan = compile(doc, { ...opts, files })
+    if (stopOnly || hasErrors(plan.diagnostics)) return { plan, diagnostics: plan.diagnostics, files }
+
+    const ffmpeg = this.binaries.ffmpeg
+    const diagnostics: Diagnostic[] = []
+    if (ffmpeg && doc.nodes.some((n) => n.type === 'input.file')) {
+      const headers = await checkFiles(doc, plan, this.files, (args) => this.probe(ffmpeg, args))
+      files = headers.files
+      diagnostics.push(...headers.diagnostics)
+      if (files.size) plan = compile(doc, { ...opts, files })
+    }
+    diagnostics.push(...plan.diagnostics)
+    if (!hasErrors(diagnostics))
+      diagnostics.push(...softenOff(await preflight(doc, plan, this.preflightContext(secrets)), off))
+    return { plan, diagnostics, files }
   }
 
   /**
@@ -466,11 +516,7 @@ export class Engine {
     const refuse = (found: Diagnostic[]): ApplyResult =>
       record ? this.reject(found) : { ok: false, diagnostics: found }
     const off = offNodes(doc, run)
-    if (!stopOnly) await this.detectRtmp()
-    const plan = compile(doc, { held: new Set(off.keys()), enhancedRtmp: this.enhancedRtmp })
-    const diagnostics = [...plan.diagnostics]
-    if (!hasErrors(diagnostics) && !stopOnly)
-      diagnostics.push(...softenOff(await preflight(doc, plan, this.preflightContext(secrets)), off))
+    const { plan, diagnostics, files } = await this.checkedPlan(doc, secrets, off, stopOnly)
     if (hasErrors(diagnostics)) return refuse(diagnostics)
 
     const running = withoutOff(plan, off)
@@ -484,6 +530,7 @@ export class Engine {
       const diff = this.compare(desired, doc, plan, off)
       await this.reconcile(doc, running, secrets, setup, desired, diff, {
         full: plan,
+        files,
         run,
         off,
         record,
@@ -573,6 +620,7 @@ export class Engine {
     diff: PlanDiff,
     state: {
       full: RunPlan
+      files: CheckedFiles
       run: RunState
       off: ReadonlyMap<string, OffReason>
       record: boolean
@@ -587,12 +635,17 @@ export class Engine {
       ...Object.values(secrets),
       setup.endpoints.pass
     ])
-    if (!state.stopOnly)
+    if (!state.stopOnly) {
       await Promise.all(
         plan.hubPaths
           .filter((p) => p.slate)
           .map((p) => ensureSlate(p.slate!, this.slateDir, this.binaries.ffmpeg!))
       )
+      if (!(await filesUnchanged(state.files)))
+        throw new Error(
+          'A recording changed or disappeared during preflight. Check the file before applying.'
+        )
+    }
 
     // Keep the current workers and applied state intact until the hub accepts the new setup.
     // A timeout must never turn a non-serving hub into a successful Start.
@@ -613,6 +666,7 @@ export class Engine {
     }
     await this.stopWorkers([...diff.stop, ...diff.restart].map((w) => w.id))
     this.doc = doc
+    this.files = state.files
     this.appliedId = randomBytes(16).toString('hex')
     if (state.record)
       this.names = new Map(doc.nodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : [])))
@@ -653,6 +707,7 @@ export class Engine {
       this.off = new Map()
       this.setup = null
       this.doc = null
+      this.files = new Map()
       this.appliedId = randomBytes(16).toString('hex')
       this.runtime = null
       this.secrets = {}
@@ -756,15 +811,22 @@ export class Engine {
     const redactor = new Redactor()
     redactor.setCredentials(Object.values(secrets))
 
-    const run = runProbe(ffprobeBeside(ffmpeg), probeArgs(input), this.opts.probeTimeoutMs ?? 15_000)
-    this.probes.add(run.child)
     try {
-      const source = parseProbe(await run.result)
+      const source = parseProbe(await this.probe(ffmpeg, probeArgs(input)))
       if (!source.video && source.audio.length === 0) return fail('No picture or sound was found there')
       return { ok: true, source }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       return fail(/ENOENT/.test(message) ? 'ffprobe was not found beside ffmpeg' : redactor.redact(message))
+    }
+  }
+
+  private async probe(ffmpeg: string, args: string[]): Promise<string> {
+    if (this.shutdownTask) throw new Error('This engine has shut down.')
+    const run = runProbe(ffprobeBeside(ffmpeg), args, this.opts.probeTimeoutMs ?? 15_000)
+    this.probes.add(run.child)
+    try {
+      return await run.result
     } finally {
       this.probes.delete(run.child)
     }

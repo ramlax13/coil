@@ -40,6 +40,9 @@ milestones.
 - **Network tests (§14.22).** A paused TCP receiver and a frozen FFmpeg clock are two distinct
   events. Measure both. After a destination outage, prove the receiver gets new media and keep
   decoders on unaffected paths connected throughout the exercise.
+- **Recording preflight (§14.23).** Use `reviewPlan` for the editor's commands and diff so they reflect
+  the same file headers as the warnings. Only publish new file information after reconciliation.
+  Never substitute silence for an explicit missing track or require a source probe to stop a worker.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,

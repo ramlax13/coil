@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Arg, SecretRef } from '@coil/schema'
+import type { BlockPlan, FileMedia } from './define'
 import { SecretRefSchema } from '@coil/schema'
 import { defineBlock } from './define'
 import {
@@ -13,6 +14,7 @@ import {
   frameRate,
   gopFrames,
   host,
+  parseSourceTracks,
   port,
   publishToHub,
   RW_TIMEOUT,
@@ -25,6 +27,61 @@ import {
 
 const text = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '')
 
+function fileAudio(media: FileMedia | undefined, tracks: string, allowSilentVideo: boolean) {
+  const diagnostics: NonNullable<BlockPlan['diagnostics']> = []
+  if (!media) return { diagnostics, args: copyAv(tracks), silence: false }
+  if (!media.audio.length && tracks === '1') {
+    diagnostics.push({
+      severity: allowSilentVideo ? 'warning' : 'error',
+      code: allowSilentVideo ? 'file.silentStereo' : 'file.noAudio',
+      field: 'allowSilentVideo',
+      message: allowSilentVideo
+        ? 'This file has no audio. Coil will supply silent stereo at 48 kHz.'
+        : 'This file has no audio. Choose a file with sound or enable silent stereo for video-only files.'
+    })
+    const args: Arg[] = [
+      '-re',
+      '-f',
+      'lavfi',
+      '-i',
+      `anullsrc=r=${AUDIO_SAMPLE_RATE}:cl=stereo`,
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      // The generated sound is infinite. A non-looping file still ends with its video.
+      '-shortest'
+    ]
+    return { diagnostics, args, silence: true }
+  }
+  // A language selector can match several streams. The downstream slate and output
+  // maps are built for exactly one stream per pick, in the requested order.
+  const positions: number[] = []
+  for (const pick of parseSourceTracks(tracks)) {
+    const matches = media.audio.flatMap((a, i) =>
+      ('index' in pick ? pick.index === i + 1 : a.language === pick.language) ? [i + 1] : []
+    )
+    if (matches.length !== 1) {
+      const label = 'index' in pick ? String(pick.index) : pick.language
+      diagnostics.push({
+        severity: 'error',
+        code: matches.length ? 'file.ambiguousTrack' : 'file.missingTrack',
+        field: 'audioTracks',
+        message: matches.length
+          ? `Several audio tracks match ${label}. Choose a track by number.`
+          : `This file has no audio track matching ${label}. Detect tracks and check the selection.`
+      })
+    } else positions.push(matches[0]!)
+  }
+  return { diagnostics, args: copyAv(positions.join(',') || tracks), silence: false }
+}
+
 export const fileInput = defineBlock({
   type: 'input.file',
   category: 'input',
@@ -32,10 +89,27 @@ export const fileInput = defineBlock({
   config: z.object({
     path: absolutePath.meta({ title: 'Video file', format: 'file' }),
     loop: z.boolean().default(true).meta({ title: 'Loop' }),
-    audioTracks: sourceAudioTracks
+    audioTracks: sourceAudioTracks,
+    allowSilentVideo: z.boolean().default(false).meta({
+      title: 'Supply silent stereo for video-only files',
+      description: 'Keep the default track selection. Files with sound still use their own audio.'
+    })
   }),
   plan(config, ctx) {
+    const media = ctx.files?.get(config.path)
+    const audio = fileAudio(media, config.audioTracks, config.allowSilentVideo)
+    // AAC inside a transport stream may have no global headers for an RTSP announcement.
+    // Preserve it as MPEG-TS on the local SRT hop, just as for a UDP or SRT input.
+    const ts = media?.transportStream
+    const publish: Arg[] = ts
+      ? ['-f', 'mpegts', [ctx.hub(ctx.self, 'srt', 'publish')]]
+      : publishToHub(ctx.hub(ctx.self, 'rtsp', 'publish'))
+    const needs = [
+      ...(ts ? ['protocol:srt'] : []),
+      ...(audio.silence ? ['filter:anullsrc', 'encoder:aac'] : [])
+    ]
     return {
+      diagnostics: audio.diagnostics,
       // No fallback slate on the source itself: a file has no "disconnected" state worth papering over.
       path: { alwaysAvailable: false, ...sourceTrackCount(config.audioTracks) },
       worker: {
@@ -45,9 +119,10 @@ export const fileInput = defineBlock({
           '-re',
           '-i',
           config.path,
-          ...copyAv(config.audioTracks),
-          ...publishToHub(ctx.hub(ctx.self, 'rtsp', 'publish'))
+          ...audio.args,
+          ...publish
         ],
+        ...(needs.length ? { needs } : {}),
         restart: config.loop ? 'always' : 'never'
       }
     }

@@ -68,7 +68,7 @@ export function hashOf(value: unknown): string {
  */
 export function compile(
   doc: PipelineDoc,
-  opts: { held?: ReadonlySet<string>; enhancedRtmp?: boolean } = {}
+  opts: { held?: ReadonlySet<string>; enhancedRtmp?: boolean; files?: PlanContext['files'] } = {}
 ): RunPlan {
   const diagnostics: Diagnostic[] = []
   const error = (code: string, message: string, nodeId?: string, field?: string) =>
@@ -336,6 +336,7 @@ export function compile(
         settings: doc.settings,
         hub,
         enhancedRtmp: opts.enhancedRtmp ?? true,
+        files: opts.files,
         ...ctx
       })
       for (const d of part.diagnostics ?? []) report({ ...d, nodeId: r.node.id })
