@@ -29,7 +29,8 @@ work has been done so far. Keep it current: when one of these facts changes, cha
   It writes two ZIPs and a checksum file to `apps/desktop/release/preview/`. Keep the three files
   together. See the [first-run guide](windows-preview.md) and §14.26.
 - **Endurance evidence** has an offline [report check](windows-contribution.md#read-the-result).
-  The default is twelve hours. Keep the original exit code and report with the tested commit (§14.27).
+  The default is twelve hours. **No twelve-hour run has passed yet.** The owner chose on 2026-12-21 to
+  release the alpha first. Keep the original exit code and report with the tested commit (§14.27).
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
@@ -85,7 +86,8 @@ Read this list before telling anyone the product is ready.
 - **Production load.** The synthetic lab cannot establish endurance of a production host, a hardware
   encoder or the actual destination mix. Keep an independent receiver and a measured fallback plan.
 - **No real platform in the tests.** Outputs are tested against a second MediaMTX standing in for Twitch,
-  YouTube and the rest. Whether each real platform accepts the stream has not been tested here.
+  YouTube and the rest. The owner streamed to YouTube over RTMP with a much earlier version. No real
+  platform has been retested with the current one.
 - **GPU encoding has only been run on an NVIDIA card.** The Intel, AMD and Apple encoders compile to the
   documented commands and are checked before start, but have never encoded a frame in this project.
 - **macOS and Linux.** The desktop app has never been built or run on either. Camera and screen capture exist for

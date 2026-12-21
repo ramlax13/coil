@@ -82,8 +82,9 @@ export function buildGraph(
     inputs,
     video:
       segments.length === 0
-        ? // Left to itself ffmpeg takes one sound track, so more than one has to be asked for.
-          [...(audioTracks > 1 ? ['-map', '0:v:0', ...audioMaps] : []), '-vf', chain.join(',')]
+        ? // Always name the picture. Left to choose, ffmpeg skips one whose size it has not read yet, which
+          // is any MPEG-TS stream joined between keyframes, and encodes the sound alone.
+          ['-map', '0:v:0', ...audioMaps, '-vf', chain.join(',')]
         : [
             '-filter_complex',
             [...segments, `${head}${chain.join(',')}[vout]`].join(';'),

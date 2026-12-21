@@ -169,8 +169,10 @@ describe('remaining block types, end to end', () => {
         'ultrafast',
         '-tune',
         'zerolatency',
+        // Eight seconds between keyframes, so the encoder joins between two of them. It must wait for the
+        // picture, not start with the sound alone.
         '-g',
-        '60',
+        '240',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -184,7 +186,10 @@ describe('remaining block types, end to end', () => {
       { stdio: 'ignore', windowsHide: true }
     )
     await waitFor('SRT ingest online', () => receiver.getSnapshot().nodes.cam?.state === 'running')
-    await waitFor('ingested stream at the platform', () => platform.receiving('pushed'))
+    await explainOnFailure(
+      receiver,
+      waitFor('ingested stream at the platform', () => platform.receiving('pushed'))
+    )
     expect((await platform.probe('pushed')).video).toEqual({ codec: 'h264', width: 320, height: 180 })
   })
 })

@@ -16,7 +16,7 @@
     "dev:renderer": "vite",
     "build:desktop": "electron-vite build",
     "start": "electron .",
-    "package": "electron-builder --dir"
+    "package": "install-electron && electron-builder --dir"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
