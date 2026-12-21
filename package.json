@@ -23,6 +23,7 @@
     "test:integration": "vitest run --project integration",
     "test:network": "vitest run --project integration network.itest.ts stall.itest.ts",
     "test:soak": "tsx packages/engine/test/soak.ts",
+    "report:soak": "tsx packages/engine/test/report-soak.ts",
     "demo:contribution": "tsx packages/engine/test/rehearse.ts",
     "check": "npm run typecheck && npm run lint && npm run test",
     "dev": "node tools/dev.mjs",

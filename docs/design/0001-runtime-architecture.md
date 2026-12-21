@@ -972,3 +972,11 @@ MPEG-TS is identified by contents and published to the hub over local SRT. The p
 **Tested.** Check mode on Windows verified 76 packaged files and collected notices for 20 npm packages. The [preview guide](../windows-preview.md) is included as START-HERE.txt. To verify a candidate, extract into a fresh folder and run `node tools/desktop-smoke.mjs --exe "<folder>/Coil.exe"` from the checkout. Keep the source and checksum files alongside the download.
 
 **Limits.** The prerequisites include a compatible FFmpeg and FFprobe on PATH. The inventory covers application bundles and identifies the runtime and media hub. Review native component notices and redistribution, signing and clean-machine launch and rollback before wider distribution.
+
+### 14.27 Checking saved endurance evidence (2026-12-21)
+
+**Built.** `npm run report:soak -- --report <file.ndjson>` checks the saved run without launching FFmpeg, MediaMTX or an encoder. It expects the current run format and a minimum of 43,200 seconds by default. Checks cover the process list, limits, ordered samples, receiver counters, decoded markers and program, scheduled independent verification, duration, and a clean final record. Only the numeric measurements and a fixed status are printed. Keep the original test exit code separately.
+
+**Tested.** A Windows two-minute pilot passed with an explicit 120-second minimum and was short against the default. Earlier source-loss and tone-failure reports were rejected. A 132-sample report without a final record remained incomplete. Unit fixtures include a missing hourly verification, a wrong program number, restarts, early audio, a quiet interval, an extra finish and unexpected private text.
+
+**Limits.** The checker reads a local file of up to 64 MiB. It cannot prove the origin or completeness of unrecorded events. Historical reports without current evidence cannot produce a new pass. The exit code, exact build and a separate delivery check are still needed.

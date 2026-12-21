@@ -157,8 +157,9 @@ local path for each report. The command refuses to overwrite a report. An interr
 
 ```powershell
 npm.cmd run test:soak -- --seconds 120 --report coil-soak-pilot.ndjson
+npm.cmd run report:soak -- --report coil-soak-pilot.ndjson --min-seconds 120
 npm.cmd run test:soak -- --seconds 43200 --report coil-soak-12h.ndjson
-Get-Content .\coil-soak-12h.ndjson -Tail 1 | ConvertFrom-Json
+npm.cmd run report:soak -- --report coil-soak-12h.ndjson
 ```
 
 The default uses 640 × 360 at 29.97 fps to keep a twelve-hour test affordable. Add `--profile 720p` or
@@ -185,6 +186,24 @@ The run keeps both senders connected. Use the shorter rehearsal separately for a
   readings include the detected note, last window level in dBFS, age and longest quiet interval. Use these to check
   whether the two senders and the receivers paused together. Retain any failed run and investigate
   before repeating on a quiet machine.
+
+### Read the result
+
+`report:soak` reads the saved NDJSON without starting any media processes. It checks the sequence,
+resource samples, worker restarts, receiver measurements and decoded program evidence. The default
+minimum is 43,200 seconds. Use a lower minimum only to check an explicitly shorter rehearsal. Keep
+the original report and both exit codes with the exact commit tested.
+
+| Status       | Interpretation                                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `passed`     | The recorded checks meet the requested duration and limits. Also confirm the original run exited with code zero.       |
+| `short`      | The evidence passed for the recorded duration, which was shorter than the requested minimum.                           |
+| `incomplete` | There is no finish record. The run may still be active or it may have stopped early.                                   |
+| `failed`     | A failure was recorded or a measured value exceeded a limit. Look at the original report for the first fault.          |
+| `invalid`    | The report is malformed, inconsistent or missing required evidence. Older runs may lack timing markers or tone checks. |
+
+Only `passed` returns zero. The summary omits arbitrary text from the file. It cannot authenticate
+the report, determine the original process exit code or prove how an external receiver behaved.
 
 ## Release decision
 

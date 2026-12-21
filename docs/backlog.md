@@ -15,7 +15,8 @@ The local transport lab, held destination checks and controls tied to the applie
 (design §14.19 and §14.20). The editor also has a local cut-and-return rehearsal and the unpacked
 Windows app has a package check (§14.21). Local destination tests cover SRT delay, burst loss
 and outage plus a blocked RTMP receiver (§14.22). A Windows x64 preview build produces the
-unsigned app, its source, third-party notices and checksums (§14.26). The following checks remain.
+unsigned app, its source, third-party notices and checksums (§14.26). Saved endurance reports have
+a duration and evidence check (§14.27). The following checks remain.
 
 | Priority | Work                                                                                                        | Evidence needed                                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |

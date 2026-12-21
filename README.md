@@ -364,6 +364,10 @@ the endurance test compare picture and sound timestamps on each path. Encoders f
 use the media clock on both sides of the switch. The endurance test also looks for
 dropouts longer than 20 ms in the continuous test tone, even when the pitch is still recognisable.
 
+Check the saved evidence with `npm run report:soak -- --report coil-soak-12h.ndjson`.
+Require a zero exit from both commands. The [result guide](docs/windows-contribution.md#read-the-result)
+explains how to distinguish a short pilot from an interrupted or failed run.
+
 ```bash
 npm run test:desktop
 ```
@@ -392,5 +396,7 @@ In short: you may use, change and share Coil. If you share a changed version, or
 version over a network (as a hosted service, for example), you must make its source available to them under the
 same licence.
 
-Coil runs ffmpeg and MediaMTX as separate programs and does not include them. MediaMTX (MIT) is downloaded by
-`npm run fetch-binaries`; ffmpeg comes from your PATH, under its own licence.
+Coil runs FFmpeg and MediaMTX as separate programs. The Windows preview includes MediaMTX and
+its MIT licence in `resources/binaries`. A source checkout obtains it with `npm run fetch-binaries`.
+Supply the FFmpeg and FFprobe command-line tools on PATH. See `build.json` in the Windows ZIP for
+the commit, component inventory and matching source archive.

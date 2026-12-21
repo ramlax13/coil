@@ -28,6 +28,8 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **Windows preview** builds with `npm run preview:windows` on a clean x64 checkout after setup.
   It writes two ZIPs and a checksum file to `apps/desktop/release/preview/`. Keep the three files
   together. See the [first-run guide](windows-preview.md) and §14.26.
+- **Endurance evidence** has an offline [report check](windows-contribution.md#read-the-result).
+  The default is twelve hours. Keep the original exit code and report with the tested commit (§14.27).
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
@@ -99,20 +101,20 @@ Read this list before telling anyone the product is ready.
 
 ## Open source
 
-- **The licence is AGPL-3.0-only**, with the copyright held by "The Coil authors" (`LICENSE`, the README,
-  `license` in every `package.json`). Coil runs ffmpeg as a separate program, so a GPL ffmpeg does not change
-  Coil's licence.
-- Of the 501 npm packages installed, 499 carry permissive licences (MIT, ISC, Apache-2.0, BSD and similar) and
-  two are under MPL-2.0, which asks only that changes to those two packages' own files be shared. None is GPL,
-  and none is unlicensed.
-- Dependencies and media executables are downloaded or taken from PATH. The repository includes
+- **Coil uses AGPL-3.0-only.** The preview includes a copy of `LICENSE` and names its corresponding
+  source ZIP in `build.json`. The same file lists application dependencies and their lockfile integrity values.
+- `THIRD-PARTY-NOTICES.txt` covers the npm bundles and points to the separate Electron, Chromium and
+  MediaMTX notices. The preview carries MediaMTX under `resources/binaries`. The operator supplies
+  the FFmpeg and FFprobe command-line tools. Check the inventory and native dependency notices for
+  the exact build before distribution.
+- The repository includes
   Coil's logo, its icons and a Windows screenshot of the synthetic rehearsal. The sample uses no
   recordings or customer material.
 - Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 
-Still to do for a downloadable build: a third-party notices file listing the bundled packages' licences, and for
-a bundled GPL ffmpeg its licence text and a link to its source. Optional, and usual for a public project: a code
-of conduct, and issue and pull-request templates.
+The [issue template](../.github/ISSUE_TEMPLATE/bug_report.md) asks for a reproducible route, test
+environment and independent receiver evidence. A code of conduct and a pull request template remain
+optional follow-up work.
 
 ## Decisions waiting for the owner
 

@@ -296,6 +296,8 @@ Run a single integration file with `npx vitest run --project integration package
   detector also needs advancing video on the current publisher before it can approve a take.
 - Keep diagnostics on an allowlist. Never serialize a whole snapshot, URL, log tail or process argument
   list into the operator's shareable report.
+- Keep measurement helpers and offline report checks usable without FFmpeg or MediaMTX. Only
+  integration tests and live rehearsals should import the binary-checking test harness.
 - After an interrupted test run, check for strays: `tasklist | grep -i -E "ffmpeg|mediamtx"`.
 
 ## Testing expectations
