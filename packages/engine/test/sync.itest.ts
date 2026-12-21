@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest'
+import { binaries } from './harness'
 import { audioPulse, measureSync, videoPulse } from './sync'
 
 it.each([0, 155, -115])('measures a known signed audio offset of %i ms', async (offset) => {
   // Real filters and the same probe as a rehearsal. One frame of picture
   // quantisation (29.97 fps) plus one 10 ms audio window.
-  const result = await measureSync([
+  const result = await measureSync(binaries.ffmpeg!, [
     '-f',
     'lavfi',
     '-i',

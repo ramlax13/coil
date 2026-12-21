@@ -312,7 +312,7 @@ export async function contribution(
         const [tracks, program, sync] = await Promise.all([
           audioTracksOf(['-i', file]),
           programOf(file),
-          withSync ? measureSync(['-i', file]) : undefined
+          withSync ? measureSync(binaries.ffmpeg!, ['-i', file]) : undefined
         ])
         return { tracks, program, sync }
       }
@@ -320,7 +320,7 @@ export async function contribution(
         const [picture, audio, sync] = await Promise.all([
           platform.probe(key),
           audioTracksOf(platform.reading(key)),
-          withSync ? measureSync(platform.reading(key), true) : undefined
+          withSync ? measureSync(binaries.ffmpeg!, platform.reading(key), true) : undefined
         ])
         const pixel = frames[key].pixel
         if (audio.length !== 1 || audio[0]!.hz !== signal.tone)

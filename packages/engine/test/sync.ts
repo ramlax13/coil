@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { binaries } from './harness'
 
 // The same one-second pulse repeats every three seconds on an 8x8 picture
 // sample and on the level of the existing tone. Keep the tone audible throughout.
@@ -60,9 +59,9 @@ export function alignment(video: Point[], audio: Point[]) {
 /** Read only the two selected filter measurements. Never echo stderr, which
  * can also contain paths or credentials. Measure PTS, independently of when
  * the wall clock saw the decoder process deliver its picture and PCM pipes. */
-export async function measureSync(input: string[], live = false) {
+export async function measureSync(ffmpeg: string, input: string[], live = false) {
   const { stderr } = await promisify(execFile)(
-    binaries.ffmpeg!,
+    ffmpeg,
     [
       '-hide_banner',
       '-nostdin',
