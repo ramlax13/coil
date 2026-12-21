@@ -86,7 +86,8 @@ Read this list before telling anyone the product is ready.
 - **Production load.** The synthetic lab cannot establish endurance of a production host, a hardware
   encoder or the actual destination mix. Keep an independent receiver and a measured fallback plan.
 - **No real platform in the tests.** Outputs are tested against a second MediaMTX standing in for Twitch,
-  YouTube and the rest. Whether each real platform accepts the stream has not been tested here.
+  YouTube and the rest. The owner streamed to YouTube over RTMP with a much earlier version. No real
+  platform has been retested with the current one.
 - **GPU encoding has only been run on an NVIDIA card.** The Intel, AMD and Apple encoders compile to the
   documented commands and are checked before start, but have never encoded a frame in this project.
 - **macOS and Linux.** The desktop app has never been built or run on either. Camera and screen capture exist for
