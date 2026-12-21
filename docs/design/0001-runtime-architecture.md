@@ -971,6 +971,8 @@ MPEG-TS is identified by contents and published to the hub over local SRT. The p
 
 **Tested.** Check mode on Windows verified 76 packaged files and collected notices for 20 npm packages. The [preview guide](../windows-preview.md) is included as START-HERE.txt. To verify a candidate, extract into a fresh folder and run `node tools/desktop-smoke.mjs --exe "<folder>/Coil.exe"` from the checkout. Keep the source and checksum files alongside the download.
 
+**Fresh checkouts.** `npm ci` does not unpack Electron 45, so packaging failed until something had launched it once. The package script now runs `install-electron` first. It checks the download against the checksums in the Electron package and does nothing when the runtime is already there.
+
 **Limits.** The prerequisites include a compatible FFmpeg and FFprobe on PATH. The inventory covers application bundles and identifies the runtime and media hub. Review native component notices and redistribution, signing and clean-machine launch and rollback before wider distribution.
 
 ### 14.27 Checking saved endurance evidence (2026-12-21)
