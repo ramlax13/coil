@@ -83,7 +83,10 @@ describe('filter graph text', () => {
 describe('buildGraph', () => {
   it('with no filter blocks is just fit, frame rate and pixel format', () => {
     const g = graph([])
-    expect(g.video).toEqual(['-vf', 'scale=1280:720,setsar=1,fps=30,format=yuv420p'])
+    expect(g.video).toEqual([
+      ...['-map', '0:v:0', '-map', '0:a:0?'],
+      ...['-vf', 'scale=1280:720,setsar=1,fps=30,format=yuv420p']
+    ])
     expect(g.audio).toEqual(['-af', 'aresample=48000'])
     expect(g.inputs).toEqual([])
   })
@@ -94,7 +97,7 @@ describe('buildGraph', () => {
       { video: ['drawtext=text=hi'], space: 'frame' },
       { video: ['eq=gamma=1.1'] }
     ])
-    expect(g.video[1]).toBe(
+    expect(g.video.at(-1)).toBe(
       'bwdif,scale=1280:720,setsar=1,fps=30,drawtext=text=hi,eq=gamma=1.1,format=yuv420p'
     )
   })
@@ -105,7 +108,7 @@ describe('buildGraph', () => {
       { video: ['crop=9:16'], reshapes: true }
     ])
     // The frame rate is converted once; only the size needs redoing.
-    expect(g.video[1]).toBe(
+    expect(g.video.at(-1)).toBe(
       'scale=1280:720,setsar=1,fps=30,drawtext=text=hi,crop=9:16,scale=1280:720,setsar=1,format=yuv420p'
     )
   })
@@ -115,7 +118,7 @@ describe('buildGraph', () => {
       { video: ['crop=9:16'], reshapes: true },
       { video: ['drawtext=text=hi'], space: 'frame' }
     ])
-    expect(g.video[1]).toBe('crop=9:16,scale=1280:720,setsar=1,fps=30,drawtext=text=hi,format=yuv420p')
+    expect(g.video.at(-1)).toBe('crop=9:16,scale=1280:720,setsar=1,fps=30,drawtext=text=hi,format=yuv420p')
   })
 
   it('composites overlaid pictures as extra inputs, numbered in the order they appear', () => {

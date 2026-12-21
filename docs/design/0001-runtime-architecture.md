@@ -982,3 +982,24 @@ MPEG-TS is identified by contents and published to the hub over local SRT. The p
 **Tested.** A Windows two-minute pilot passed with an explicit 120-second minimum and was short against the default. Earlier source-loss and tone-failure reports were rejected. A 132-sample report without a final record remained incomplete. Unit fixtures include a missing hourly verification, a wrong program number, restarts, early audio, a quiet interval, an extra finish and unexpected private text.
 
 **Limits.** The checker reads a local file of up to 64 MiB. It cannot prove the origin or completeness of unrecorded events. Historical reports without current evidence cannot produce a new pass. The exit code, exact build and a separate delivery check are still needed.
+
+### 14.28 Waiting for the first keyframe (2026-12-21)
+
+**Found by CI.** An encoder reading an SRT ingest could restart for 30 seconds without ever starting. Encoders on SRT and UDP sources read the hub over SRT and study it for one second (§14.25). Joined between keyframes, the picture has no known size after that second. ffmpeg's automatic stream choice then leaves it out, the encoder offers the hub sound only, and the hub refuses. Retries come at whole seconds, so against a two-second keyframe interval each one could miss by the same amount.
+
+**Built.** `buildGraph` always names the picture and sound tracks. ffmpeg then waits for the keyframe, and the fallback slate plays until it comes.
+
+**Measured.** Six starts at different moments for each interval, H.264 and AAC, through the hub with its stand-in stream on:
+
+| Keyframe interval | ffmpeg chooses | Picture named |
+|---|---|---|
+| 1 s | 6 of 6 | 6 of 6 |
+| 2 s | 3 of 6 | 6 of 6 |
+| 4 s | 1 of 6 | 6 of 6 |
+| 8 s | 0 of 6 | 6 of 6 |
+
+A five-second look also found every picture, but made every start take more than five seconds.
+
+**Tested.** The SRT ingest integration test now sends keyframes eight seconds apart.
+
+**Limits.** A source is on the slate until its next keyframe, so a sender with long intervals returns slowly. Two seconds is a good setting for a contribution encoder.

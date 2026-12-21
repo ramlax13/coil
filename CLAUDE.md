@@ -167,6 +167,9 @@ These come from measured failures (design §13). Do not "simplify" them away.
   ffmpeg's default five-second look at MPEG-TS delays every start and then releases a burst. Over RTMP a
   track exists for the reader only once its first packet arrives, so a short look at a stream that has just
   started can miss the picture and send sound only (tried, caught by the integration suite, taken out).
+- **An encoder always names its picture (`-map 0:v:0`).** ffmpeg's own choice skips a picture whose size it has
+  not read yet, which is any MPEG-TS stream joined between keyframes, and goes on with sound only. Retries
+  spaced like the keyframes then miss every time. Named, the picture is waited for (design §14.28).
 - **Tests never open a camera or a microphone.** The capture input's command is covered by unit tests, and the
   only device test is of a name that does not exist. The screen test grabs a 320-pixel corner, checks the size
   of the stream that arrives, and keeps nothing. Do not add a test that records from the user's devices.
