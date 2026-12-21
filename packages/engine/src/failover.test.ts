@@ -1,9 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { describeSwitch, initialSwitch, stepSwitch } from './failover'
+import { checkStandby, describeSwitch, initialSwitch, stepSwitch } from './failover'
 import type { SwitchState } from './failover'
 
 const auto: Parameters<typeof stepSwitch>[1] = { mode: 'auto', switchAfterSec: 3, returnAfterSec: 10 }
 const T0 = 1_000_000
+
+describe('standby picture and sound checks', () => {
+  const worker = (outTimeMs: number, pid = 123, progressAgeMs = 100) => ({
+    pid,
+    state: 'running',
+    stats: { outTimeMs, progressAgeMs, videoFrames: Math.ceil(outTimeMs / 200) + (outTimeMs > 3000 ? 1 : 0) }
+  })
+  const first = checkStandby(undefined, true, false, worker(100), T0, 3)
+  const ready = checkStandby(first, true, false, worker(3100), T0 + 3000, 3)
+  it('requires an entire window of advancing media and observation on the same process', () => {
+    expect(first.state).toBe('checking')
+    expect(checkStandby(first, true, false, worker(3100), T0 + 2900, 3).state).toBe('checking')
+    expect(checkStandby(first, true, false, worker(3000), T0 + 3000, 3).state).toBe('checking')
+    expect(ready.state).toBe('ready')
+    const audioOnly = worker(4100)
+    audioOnly.stats.videoFrames = 1
+    expect(checkStandby(first, true, false, audioOnly, T0 + 4000, 3).state).toBe('checking')
+  })
+  it('discards prior evidence on loss, faults, staleness, time reversal and restarts', () => {
+    expect(checkStandby(ready, false, false, worker(4100), T0 + 4000, 3)).toEqual({ state: 'offline' })
+    expect(checkStandby(ready, true, true, worker(4100), T0 + 4000, 3)).toEqual({ state: 'fault' })
+    for (const current of [worker(4100, 456), worker(4000, 123, 1700), worker(3050), undefined]) {
+      expect(checkStandby(ready, true, false, current, T0 + 4000, 3).state).toBe('checking')
+    }
+  })
+})
 
 /** Run a switch through a timeline of [seconds, mainOnline, backupOnline], returning what happened when. */
 function run(timeline: [number, boolean, boolean][], rule = auto, from: SwitchState = initialSwitch(T0)) {
@@ -122,6 +148,10 @@ describe('a Backup switch', () => {
     )
     expect(at(initialSwitch(T0), false, false, 5)).toBe('Main lost · backup not connected either')
     expect(at({ active: 'backup', since: T0 }, false, true, 30)).toBe('On backup · main is away')
+    expect(at({ active: 'backup', since: T0 }, false, false, 30)).toBe('Main lost · backup unavailable')
+    expect(at({ active: 'backup', since: T0 }, true, false, 1, { ...auto, mode: 'backup' })).toBe(
+      'Held on the backup source · Backup unavailable'
+    )
     expect(at({ active: 'backup', since: T0, mainBackAt: T0 + 30_000 }, true, true, 33)).toBe(
       'On backup · main is back, returning in 7 s'
     )

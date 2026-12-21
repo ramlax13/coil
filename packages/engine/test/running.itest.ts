@@ -221,4 +221,35 @@ describe('previewing, and starting and stopping single blocks', () => {
     expect(engine.getSnapshot().outputsHeld).toBeUndefined()
     await engine.stop()
   })
+
+  it('sends only to the edited RTMP address after Preview, Apply and explicit release', async () => {
+    const preview = (address: string) => ({
+      schemaVersion: 1,
+      id: 'preview-destination',
+      nodes: [
+        { id: 'bars', type: 'input.testPattern', config: { size: '426x240' } },
+        { id: 'line', type: 'output.rtmp', config: { url: platform.server() + '/' + address } }
+      ],
+      edges: [{ id: 'feed', source: 'bars', target: 'line' }]
+    })
+    expect((await engine.apply(preview('original'), {}, { outputs: 'hold' })).ok).toBe(true)
+    await waitFor('preview input', () => allRunning(engine, ['source:bars']), 30_000)
+    const original = engine.planId
+    const source = pidOf('source:bars')
+    const target = preview('updated')
+    expect(engine.plan(target).diff?.settings).toEqual(['line'])
+    expect((await engine.apply(target, {}, { expectedPlanId: original })).ok).toBe(true)
+    expect((await engine.setRunning({ allOutputs: true, expectedPlanId: original })).ok).toBe(false)
+    expect(await platform.receiving('original')).toBe(false)
+    expect(await platform.receiving('updated')).toBe(false)
+    expect((await engine.setRunning({ allOutputs: true, expectedPlanId: engine.planId })).ok).toBe(true)
+    await waitFor(
+      'updated receiver has media',
+      async () => (await platform.bytes('updated')) > 64_000,
+      30_000
+    )
+    expect(await platform.bytes('original')).toBe(0)
+    expect(pidOf('source:bars')).toBe(source)
+    await engine.stop()
+  })
 })

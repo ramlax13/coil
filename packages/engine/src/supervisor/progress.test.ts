@@ -19,6 +19,14 @@ const BLOCK = [
 ].join('\n')
 
 describe('LineSplitter', () => {
+  it('preserves a UTF-8 key split across reads, and discards an entire oversized line', () => {
+    const lines: string[] = []
+    const splitter = new LineSplitter((line) => lines.push(line), 24)
+    const raw = Buffer.from('clé-🎬\nprivate-key-' + 'x'.repeat(60000) + '-suffix\nnext')
+    for (const byte of raw) splitter.push(Uint8Array.of(byte))
+    splitter.flush()
+    expect(lines).toEqual(['clé-🎬', '[overlong process line omitted]', 'next'])
+  })
   it('reassembles lines split across chunks and handles CRLF and bare CR', () => {
     const lines: string[] = []
     const s = new LineSplitter((l) => lines.push(l))
@@ -38,6 +46,7 @@ describe('ProgressParser', () => {
     expect(records).toEqual([
       {
         outTimeUs: 5_000_000,
+        videoFrames: 150,
         fps: 30,
         bitrateKbps: 2500.3,
         speed: 1.01,

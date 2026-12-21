@@ -50,6 +50,37 @@ describe('Worker', () => {
     vi.useRealTimers()
   })
 
+  it('never keeps raw process errors in an exit, even after the credential changes', () => {
+    let key = 'test-only'
+    const { worker, spawner } = setup({ redact: (line) => line.replaceAll(key, '***') })
+    worker.start()
+    spawner.last().stderr('Could not write to /test-only\n')
+    key = 'next'
+    spawner.last().exit(1)
+    expect(worker.snapshot().lastExit?.message).toBe('Could not write to /***')
+    worker.restartNow()
+    spawner.last().fail(new Error('spawn next'))
+    expect(worker.snapshot().lastExit?.message).toBe('spawn ***')
+  })
+
+  it('settles a stop even if the ungraceful child exits synchronously', async () => {
+    const spawner = fakeSpawner()
+    const hub = new Worker({
+      id: 'hub',
+      kind: 'hub',
+      label: 'Hub',
+      nodeIds: [],
+      command: 'hub',
+      argv: [],
+      health: 'manual',
+      restart: 'always',
+      spawn: spawner.spawn
+    })
+    hub.start()
+    await hub.stop()
+    expect(hub.snapshot().state).toBe('stopped')
+  })
+
   it('does not call a process running until its output time actually moves', () => {
     const { worker, spawner } = setup()
     worker.start()
@@ -100,6 +131,22 @@ describe('Worker', () => {
     expect(worker.snapshot()).toMatchObject({ state: 'starting', restarts: 1 })
   })
 
+  it('ignores system clock changes for drift, speed and the stall watchdog', () => {
+    const { worker, play, spawner } = setup()
+    worker.start()
+    play(4000)
+    const date = Date.now()
+    vi.setSystemTime(date + 60_000)
+    play(1000)
+    expect(worker.snapshot().stats).toMatchObject({ driftMs: 0, speed: 1 })
+    expect(spawner.last().killed).toBe(false)
+    vi.setSystemTime(date - 60_000)
+    const child = spawner.last()
+    vi.advanceTimersByTime(10000)
+    expect(child.killed).toBe(true)
+    expect(worker.snapshot().lastExit?.reason).toBe('stalled')
+  })
+
   it('detects a stall from frozen output time even while progress events keep arriving', () => {
     // Seen in the M0 spike: an egress blocked on a dead destination keeps reporting progress
     // every 0.5 s, with out_time frozen. Counting events would never notice.
@@ -116,10 +163,8 @@ describe('Worker', () => {
     }
     expect(child.killed).toBe(false)
 
-    for (let t = 0; t < 1500; t += 500) {
-      vi.advanceTimersByTime(500)
-      child.progress(frozenAt)
-    }
+    vi.advanceTimersByTime(500)
+    child.progress(frozenAt)
     expect(child.killed).toBe(true)
     expect(exits[0]?.reason).toBe('stalled')
     expect(worker.currentState).toBe('backoff')

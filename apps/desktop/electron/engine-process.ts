@@ -50,6 +50,9 @@ async function start(message: StartMessage): Promise<void> {
     stateDir: message.stateDir,
     ...(message.mediamtx ? { binaries: { mediamtx: message.mediamtx } } : {})
   })
+  // A crashed utility process can leave publishers running. Reap them before telling the operator
+  // we are idle, even if they never press Start again.
+  await engine.init()
   host = new HostService({
     engine,
     secrets: new MirroredSecrets(message.secrets, message.secretsPersist),

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -42,6 +42,45 @@ describe('LogBook', () => {
     book.write('enc', 'stderr', 'back to normal')
     const lines = book.tail('enc').map((l) => l.line)
     expect(lines.slice(-2)).toEqual(['… 490 lines suppressed', 'back to normal'])
+  })
+
+  it('rotates whole UTF-8 lines without leaving idle handles or oversized files', async () => {
+    vi.useRealTimers()
+    const dir = mkdtempSync(join(tmpdir(), 'coil-log-bounds-'))
+    try {
+      const book = new LogBook(redactor, { dir, maxFileBytes: 180 })
+      for (let i = 0; i < 37; i++) book.write('enc', 'stdout', `épisode ${i} éééééééééé`)
+      await book.close()
+      for (const file of ['enc.log', 'enc.1.log']) {
+        expect(statSync(join(dir, file)).size).toBeLessThanOrEqual(180)
+        expect(readFileSync(join(dir, file), 'utf8')).not.toContain('�')
+      }
+      expect(readFileSync(join(dir, 'enc.log'), 'utf8')).toContain('épisode 36')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('continues in memory if writing fails and resumes after the directory returns', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coil-log-error-'))
+    try {
+      const states: boolean[] = []
+      const book = new LogBook(redactor, { dir, onFileStatus: (_id, ok) => states.push(ok) })
+      rmSync(dir, { recursive: true, force: true })
+      book.write('hub', 'stderr', 'before')
+      await book.close()
+      book.write('hub', 'stderr', 'during')
+      expect(states).toEqual([false])
+      expect(book.tail('hub').map((l) => l.line)).toEqual(['before', 'during'])
+      mkdirSync(dir)
+      vi.advanceTimersByTime(10_000)
+      book.write('hub', 'stderr', 'after')
+      await book.close()
+      expect(states).toEqual([false, true])
+      expect(readFileSync(join(dir, 'hub.log'), 'utf8')).toContain('after')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('writes redacted lines to a per-worker file', async () => {

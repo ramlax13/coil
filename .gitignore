@@ -29,6 +29,7 @@ npm-debug.log*
 
 # Testing
 coverage/
+coil-soak-*.ndjson
 
 # Misc
 *.bak

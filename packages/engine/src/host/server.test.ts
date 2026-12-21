@@ -237,6 +237,20 @@ describe('host server', () => {
     })
   })
 
+  it('binds a reviewed plan to the engine state and passes its guard through the host', async () => {
+    const doc = { schemaVersion: 1, id: 'review', nodes: [], edges: [] }
+    const { snapshot } = await callHost(host, 'state.get', {})
+    const { planId } = await callHost(host, 'engine.plan', { doc })
+    expect(planId).toBeTruthy()
+    expect(planId).toBe(snapshot.planId)
+    const stale = { expectedPlanId: 'old' }
+    const refused = { ok: false, diagnostics: [{ code: 'engine.stalePlan' }] }
+    expect(await callHost(host, 'engine.apply', { doc, ...stale })).toMatchObject(refused)
+    expect(await callHost(host, 'engine.setRunning', { allOutputs: true, ...stale })).toMatchObject(refused)
+    await expect(callHost(host, 'engine.stop', stale)).rejects.toThrow(/changed/)
+    expect((await callHost(host, 'state.get', {})).snapshot.planId).toBe(planId)
+  })
+
   describe('the autosaved pipeline', () => {
     it('round-trips through doc.save and state.get', async () => {
       const doc = { schemaVersion: 1, id: 'saved', name: 'My show', nodes: [], edges: [] }

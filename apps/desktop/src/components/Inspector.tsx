@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { getBlock } from '@coil/blocks'
 import type { NodeHealth } from '@coil/schema'
 import { canSwitch, cleanLabel, MAX_LABEL } from '../model/doc'
-import { duration, lookOf, sparkline } from '../model/health'
+import { duration, nodeLook, sparkline } from '../model/health'
+import { appliedCanvas } from '../model/routing'
 import { CATEGORY_LOOK } from '../model/summary'
 import { useStore } from '../store'
 import { ConfigForm } from './ConfigForm'
@@ -27,7 +28,7 @@ export function Inspector() {
 function BlockPanel({ nodeId }: { nodeId: string }) {
   const node = useStore((s) => s.nodes.find((n) => n.id === nodeId))
   const health = useStore((s) => s.snapshot?.nodes[nodeId])
-  const running = useStore((s) => (s.snapshot?.status ?? 'idle') !== 'idle')
+  const running = useStore(appliedCanvas)
   const diagnostics = useStore((s) => s.plan?.diagnostics)
   const removeNode = useStore((s) => s.removeNode)
   const setLabel = useStore((s) => s.setLabel)
@@ -102,14 +103,16 @@ function HealthSection({ health }: { health: NodeHealth }) {
   // An encoder or an output can be stopped by itself; one that is off because what feeds it is
   // stopped has nothing of its own to start.
   const switchable = blockType !== undefined && canSwitch(blockType) && health.off !== 'upstream'
-  const look = lookOf(health.state, health.off)
+  const look = nodeLook(health)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
   const stats = health.stats
-  const history = useStore((s) => s.history[health.nodeId])
+  const history = useStore((s) =>
+    Object.hasOwn(s.history, health.nodeId) ? s.history[health.nodeId] : undefined
+  )
   const rows: [string, string][] = []
   if (health.runningSince !== undefined && (health.state === 'running' || health.state === 'degraded'))
     rows.push(['Uptime', duration(now - health.runningSince)])
@@ -132,14 +135,23 @@ function HealthSection({ health }: { health: NodeHealth }) {
               type="button"
               className={BUTTON}
               disabled={busy}
-              title={health.off ? 'Start this block' : 'Stop this block. Nothing else is interrupted'}
+              title={
+                health.off
+                  ? 'Start this block'
+                  : 'Stop this block. Stopping an encoder can interrupt downstream outputs.'
+              }
               onClick={() => void setRunning(health.off ? { on: [health.nodeId] } : { off: [health.nodeId] })}
             >
               {health.off ? 'Start' : 'Stop'}
             </button>
           )}
           {health.workerId && (
-            <button type="button" className={BUTTON} onClick={() => void restartWorker(health.workerId!)}>
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={busy}
+              onClick={() => void restartWorker(health.workerId!)}
+            >
               Restart
             </button>
           )}
@@ -370,10 +382,10 @@ function PipelinePanel() {
       <section className={SECTION}>
         <h3 className={HEADING}>Stream keys</h3>
         <p className="text-xs text-slate-400">
-          Keys are never written into the pipeline file, so a saved or exported pipeline is safe to share.{' '}
+          Enter keys in the designated fields. Check URLs and file paths before sharing a pipeline.{' '}
           {secretsPersist
-            ? 'They are stored encrypted on this computer.'
-            : 'They are kept in memory only: you will need to enter them again after restarting the app.'}
+            ? 'Saved keys are encrypted on this computer.'
+            : 'Keys stay in memory until you close the app. Enter them again after restarting.'}
         </p>
       </section>
       {commands && commands.length > 0 && (

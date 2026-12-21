@@ -79,9 +79,9 @@ describe('Redactor', () => {
     expect(r.redact('key abcd-efgh')).toBe('key ***')
   })
 
-  it('ignores values too short to mask safely', () => {
+  it('masks short credentials too, and ignores the empty string', () => {
     const r = new Redactor()
     r.setSecrets(['1', '', 'abc'])
-    expect(r.redact('frame=1 fps=1 abc')).toBe('frame=1 fps=1 abc')
+    expect(r.redact('frame=1 fps=1 abc')).toBe('frame=*** fps=*** ***')
   })
 })

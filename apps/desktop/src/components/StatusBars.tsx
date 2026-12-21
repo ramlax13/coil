@@ -3,6 +3,8 @@ import type { WorkerRef } from '@coil/schema'
 import { callOf } from '../model/doc'
 import { hasChanges, heldOutputs } from '../model/health'
 import { useStore } from '../store'
+import { isActive } from '../model/operations'
+import { appliedCanvas } from '../model/routing'
 
 /**
  * While the pipeline runs with its outputs held: say plainly that nothing is going out, and how to
@@ -11,27 +13,29 @@ import { useStore } from '../store'
 export function HoldBar() {
   const nodes = useStore((s) => s.nodes)
   const snapshot = useStore((s) => s.snapshot)
-  if (snapshot?.status !== 'running' || !snapshot.outputsHeld) return null
+  const applied = useStore(appliedCanvas)
+  const connected = useStore((s) => s.connected)
+  if (!connected || snapshot?.status !== 'running' || !snapshot.outputsHeld) return null
   const isOutput = (id: string) =>
     getBlock(nodes.find((n) => n.id === id)?.data.blockType ?? '')?.category === 'output'
   const held = heldOutputs(snapshot, isOutput)
   if (held.length === 0) return null
-  const sending = Object.values(snapshot.nodes).some(
-    (h) =>
-      isOutput(h.nodeId) &&
-      !h.off &&
-      getBlock(nodes.find((n) => n.id === h.nodeId)?.data.blockType ?? '')?.passive !== true
+  const sending = snapshot.outputs?.some(isActive) ?? true
+  const heldNames = held.map(
+    (id) => snapshot.outputs?.find((o) => o.nodeId === id)?.label ?? callOf(nodes, id)
   )
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-emerald-900/60 bg-emerald-950/50 px-4 py-2 text-sm text-emerald-100">
       <span className="font-semibold">{sending ? 'Some outputs are not started.' : 'Preview.'}</span>
       <span>
         {sending
-          ? `Not sending: ${held.map((id) => callOf(nodes, id)).join(', ')}.`
-          : 'Inputs and encoders are running so you can look at any block. Nothing is being sent or recorded.'}
+          ? `Held outputs include ${heldNames.join(', ')}.`
+          : 'All outputs are held. Nothing is being sent or recorded.'}
       </span>
       <span className="text-emerald-300/80">
-        Start an output with the ▶ on its block, or all of them with the button above.
+        {applied
+          ? 'Start an output on its block or start all held outputs above.'
+          : 'Apply or undo pending changes before starting outputs.'}
       </span>
     </div>
   )
@@ -46,25 +50,36 @@ const names = (refs: WorkerRef[]): string => refs.map((r) => r.label).join(', ')
  */
 export function ChangesBar() {
   const status = useStore((s) => s.snapshot?.status ?? 'idle')
+  const different = useStore((s) => s.connected && s.snapshot?.docId !== s.meta.id)
   const diff = useStore((s) => s.plan?.diff)
   const nodes = useStore((s) => s.nodes)
+  if (status === 'running' && different && !diff)
+    return (
+      <div
+        role="status"
+        className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200"
+      >
+        Another pipeline is running. Program and Stop still refer to that pipeline.
+      </div>
+    )
   if (status !== 'running' || !diff || !hasChanges(diff)) return null
   const called = (ids: string[]): string => ids.map((id) => callOf(nodes, id)).join(', ')
 
   const parts: string[] = []
+  if (diff.documentChanged) parts.push('switch to the open pipeline')
   if (diff.start.length) parts.push(`start ${names(diff.start)}`)
   if (diff.restart.length) parts.push(`restart ${names(diff.restart)}`)
   if (diff.stop.length) parts.push(`stop ${names(diff.stop)}`)
   const switches = diff.switches ?? []
   if (switches.length) parts.push(`change how ${called(switches)} chooses its source`)
   const settings = diff.settings ?? []
-  if (settings.length) parts.push(`update ${called(settings)}, which restarts nothing`)
+  if (settings.length) parts.push(`update ${called(settings)}`)
   if (parts.length === 0) parts.push('reconfigure the media hub')
 
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-sky-900/60 bg-sky-950/60 px-4 py-2 text-sm text-sky-100">
       <span className="font-semibold">Unapplied changes.</span>
-      <span>Applying will {parts.join('; ')}.</span>
+      <span>Applying will {parts.join(', ')}.</span>
       {diff.hub.listenersChange ? (
         <span className="text-amber-300">
           The ingest address changes, so every stream reconnects briefly.
@@ -77,7 +92,7 @@ export function ChangesBar() {
           connected.
         </span>
       ) : (
-        <span className="text-emerald-300">Nothing that is live will be interrupted.</span>
+        <span className="text-emerald-300">No running worker needs to restart.</span>
       )}
       {diff.unchanged.length > 0 && (
         <span className="text-sky-300/70">{diff.unchanged.length} running untouched.</span>
@@ -93,6 +108,7 @@ export function DiagnosticsBar() {
   const onNodesChange = useStore((s) => s.onNodesChange)
   const nodes = useStore((s) => s.nodes)
   if (!diagnostics || diagnostics.length === 0) return null
+  if (!nodes.length && diagnostics.every((d) => d.code === 'graph.empty')) return null
 
   const focus = (nodeId: string) => {
     onNodesChange(nodes.map((n) => ({ type: 'select' as const, id: n.id, selected: n.id === nodeId })))

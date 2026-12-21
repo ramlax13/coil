@@ -6,6 +6,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  powerSaveBlocker,
   safeStorage,
   session,
   shell,
@@ -45,6 +46,15 @@ let engine: UtilityProcess | null = null
 let editorOrigin = ''
 let vault: SecretVault
 let pipelineRunning = false
+let powerBlocker: number | undefined
+function setPipelineRunning(running: boolean): void {
+  pipelineRunning = running
+  if (running && powerBlocker === undefined) powerBlocker = powerSaveBlocker.start('prevent-app-suspension')
+  if (!running && powerBlocker !== undefined) {
+    powerSaveBlocker.stop(powerBlocker)
+    powerBlocker = undefined
+  }
+}
 let engineRestarts = 0
 /** Set once the engine has been stopped on purpose: from then on windows may close and the app may exit. */
 let leaving = false
@@ -86,7 +96,7 @@ function startEngine(): Promise<string> {
           resolve(data.url)
           break
         case 'status':
-          pipelineRunning = data.running
+          setPipelineRunning(data.running)
           break
         case 'secret-set':
           vault.set(data.id, data.value)
@@ -102,8 +112,10 @@ function startEngine(): Promise<string> {
       }
     })
     child.once('exit', (code) => {
-      if (engine === child) engine = null
-      pipelineRunning = false
+      if (engine === child) {
+        engine = null
+        setPipelineRunning(false)
+      }
       if (!ready) return reject(new Error(`The engine process ended before it was ready (code ${code})`))
       if (!leaving) void recoverEngine()
     })

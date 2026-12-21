@@ -49,6 +49,45 @@ export function parseAlarmLine(line: string): AlarmChange | AlarmReset | null {
   return null
 }
 
+/** blackdetect marks the very first black frame even when d= is several seconds. Only act
+ * after the requested time with the decoder still advancing. A brief dip, filter rebuild or
+ * worker restart cancels the pending alarm. No wall-clock timers can outlive the process. */
+export class BlackHold {
+  private due: number | undefined
+  constructor(private readonly timing: { blackAfterSec: number; frozenAfterSec: number }) {}
+
+  read(change: AlarmChange | AlarmReset, now: number): AlarmChange | AlarmReset | null {
+    if ('reset' in change) {
+      if (change.reset.includes('black')) this.reset()
+    } else if (change.kind === 'black') {
+      if (change.active) {
+        this.due ??= now + this.timing.blackAfterSec * 1000
+        return null
+      }
+      this.reset()
+    } else if (
+      change.kind === 'frozen' &&
+      change.active &&
+      this.due !== undefined &&
+      this.timing.frozenAfterSec >= this.timing.blackAfterSec
+    ) {
+      // The same black interval can wake the freeze detector one progress tick earlier.
+      return null
+    }
+    return change
+  }
+
+  advance(now: number): AlarmChange | null {
+    if (this.due === undefined || now < this.due) return null
+    this.reset()
+    return { kind: 'black', active: true }
+  }
+
+  reset() {
+    this.due = undefined
+  }
+}
+
 const NAMES: Record<AlarmKind, string> = {
   black: 'Black picture',
   frozen: 'Frozen picture',

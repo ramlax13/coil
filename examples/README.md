@@ -1,6 +1,15 @@
 # Example pipelines
 
+Open [failover-rehearsal.json](failover-rehearsal.json) for a generated main feed, moving standby
+and local alarm. Press **Start**, select **Program**, then use **Cut main** and **Restore main**.
+The same example is available on an empty canvas. It needs no credentials or external receivers.
+
 Edit the paths (and, for the multistream example, supply secrets) before running.
+
+For a local broadcast test, open [windows-contribution.json](windows-contribution.json). It uses SRT
+main, RTMP standby and three loopback receivers. Set `main_key` and `spare_key` and follow the
+[staffed rehearsal](../docs/windows-contribution.md#set-up-a-staffed-rehearsal). To have the
+test harness supply the senders and receivers, use `npm run demo:contribution` from the project root.
 
 - **file-to-hls.json**: loops a video file through an encoder and writes HLS to a folder. Needs no secrets.
 - **test-signal-with-graphics.json**: colour bars with a title, a clock and loudness control, encoded once and

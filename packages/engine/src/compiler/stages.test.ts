@@ -54,7 +54,14 @@ describe('filter chains', () => {
       writes: 'stage/enc',
       nodeIds: ['crop', 'title', 'loud', 'enc']
     })
-    expect(worker.needs).toEqual(['encoder:libx264', 'encoder:aac', 'filter:drawtext', 'filter:loudnorm'])
+    expect(worker.needs).toEqual([
+      'encoder:libx264',
+      'encoder:aac',
+      'filter:asetpts',
+      'filter:aresample',
+      'filter:drawtext',
+      'filter:loudnorm'
+    ])
 
     const argv = argvOf(plan, 'encode:enc')
     expect(after(argv, '-vf')).toBe(
@@ -65,7 +72,9 @@ describe('filter chains', () => {
         'format=yuv420p'
       ].join(',')
     )
-    expect(after(argv, '-af')).toBe('loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000:async=1')
+    expect(after(argv, '-af')).toMatch(
+      /^loudnorm=I=-14:TP=-1\.5:LRA=11,asetpts='[^']+',aresample=48000:async=96:min_hard_comp=0\.055:min_comp=0\.006,asetpts=STARTPTS\+round\(N\/SR\/TB\)$/
+    )
     // Still the encoder the design calls for.
     expect(argv.slice(0, 5)).toEqual(['-use_wallclock_as_timestamps', '1', '-rtsp_transport', 'tcp', '-i'])
   })
@@ -200,7 +209,13 @@ describe('codecs', () => {
     })
     const worker = plan.workers[0]!
     expect(worker.label).toBe('Encode 1280x720@59.94 4500k H.265 NVIDIA GPU')
-    expect(worker.needs).toEqual(['encoder:libx265', 'encoder:aac', 'hardware:hevc_nvenc'])
+    expect(worker.needs).toEqual([
+      'encoder:libx265',
+      'encoder:aac',
+      'hardware:hevc_nvenc',
+      'filter:asetpts',
+      'filter:aresample'
+    ])
     const argv = argvOf(plan, 'encode:enc')
     expect(after(argv, '-c:v')).toBe('hevc_nvenc')
     expect(after(argv, '-g')).toBe('120')

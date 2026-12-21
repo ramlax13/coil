@@ -6,12 +6,13 @@
 //
 //   npm run build:desktop && node tools/desktop-smoke.mjs [--keep] [--screenshot <file.png>]
 //   node tools/desktop-smoke.mjs --exe <packaged app>     to check a packaged build instead
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -119,9 +120,62 @@ function check(condition, what) {
   log(`ok: ${what}`)
 }
 
+// A runnable app can still have Electron's icon/version or an absent media hub. Check the actual
+// Windows artifact before launch. Only packaged inputs produced by this checkout are in scope.
+function checkWindowsBuild(exe) {
+  const pkg = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8'))
+  const info = JSON.parse(
+    execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '(Get-Item -LiteralPath $env:COIL_SMOKE_EXE).VersionInfo | Select-Object ProductName,FileDescription,FileVersion,CompanyName | ConvertTo-Json -Compress'
+      ],
+      {
+        env: { ...process.env, COIL_SMOKE_EXE: resolve(exe) },
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 15000
+      }
+    )
+  )
+  check(
+    info.ProductName === pkg.build.productName &&
+      info.FileDescription === pkg.build.productName &&
+      info.FileVersion === pkg.version &&
+      info.CompanyName === pkg.author,
+    'the Windows product, publisher and version match the app'
+  )
+  const ico = readFileSync(join(appDir, 'build', 'icon.ico'))
+  const program = readFileSync(exe)
+  const count = ico.readUInt16LE(4)
+  for (let i = 0; i < count; i++) {
+    const dir = 6 + i * 16
+    const size = ico.readUInt32LE(dir + 8)
+    const offset = ico.readUInt32LE(dir + 12)
+    if (!size || offset + size > ico.length || !program.includes(ico.subarray(offset, offset + size)))
+      throw new Error('Missing Coil icon size ' + (ico[dir] || 256))
+  }
+  check(count > 0, `all ${count} icon sizes are in the Windows executable`)
+  const { mediamtx } = JSON.parse(readFileSync(join(root, 'tools/fetch-binaries/manifest.json'), 'utf8'))
+  const source = join(root, '.binaries', 'mediamtx', mediamtx.version)
+  const output = join(dirname(exe), 'resources', 'binaries')
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+  for (const file of ['mediamtx.exe', 'LICENSE']) {
+    check(
+      sha(join(source, file)) === sha(join(output, file)),
+      `the packaged ${file} matches the fetched MediaMTX release`
+    )
+  }
+}
+
 const workDir = mkdtempSync(join(tmpdir(), 'coil-desktop-smoke-'))
 const hlsDir = join(workDir, 'hls')
 mkdirSync(hlsDir)
+const downloads = join(workDir, 'reports')
+mkdirSync(downloads)
 const doc = {
   schemaVersion: 1,
   id: 'desktop-smoke',
@@ -156,6 +210,7 @@ let app
 let failed = false
 try {
   log(`working folder: ${workDir}`)
+  if (packagedExe && process.platform === 'win32') checkWindowsBuild(packagedExe)
   app = await launch(workDir)
 
   // --- the window ---
@@ -172,6 +227,159 @@ try {
     await app.evaluate(`!location.hash && !!sessionStorage.getItem('coil-token')`),
     'the access token was taken out of the address'
   )
+
+  const button = (name) =>
+    `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(name)} && !b.disabled && b.getClientRects().length)`
+  const enabled = (name) => app.evaluate(`!!${button(name)}`)
+  const click = (name) => app.evaluate(`${button(name)}.click()`)
+  const screenshot = async (suffix) => {
+    if (!screenshotFile) return
+    await sleep(600)
+    const shot = await app.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(screenshotFile + suffix, Buffer.from(shot.data, 'base64'))
+  }
+
+  // The first run must offer a safe rehearsal, never automatically start one.
+  await waitFor('local demo available', () => enabled('Load failover demo'))
+  await screenshot('.empty.png')
+  await click('Load failover demo')
+  await waitFor('demo checked', () => enabled('Start'))
+  check((await app.rpc('state.get')).snapshot.status === 'idle', 'loading a demo started no workers')
+  await click('Start')
+  // Sample the rendered monitor. The two feeds have identical audio levels and resolutions.
+  // Read a few pixels per row to distinguish moving video from the original stationary bars.
+  const frame = () =>
+    app.evaluate(`(() => {
+    const canvas = document.querySelector('canvas[aria-label="Live preview"]')
+    if (!canvas || !canvas.width) return []
+    const {width,height} = canvas
+    const pixels = canvas.getContext('2d').getImageData(0,0,width,height).data
+    const sample = []
+    for (let y = 5; y < height; y += 8)
+      for (let x = 5; x < width; x += 8) {
+        const at = 4 * (y * width + x)
+        sample.push(pixels[at],pixels[at+1],pixels[at+2])
+      }
+    return sample
+  })()`)
+  const changes = (a, b) =>
+    a.length && a.length === b.length
+      ? a.reduce((n, value, i) => n + (Math.abs(value - b[i]) > 40 ? 1 : 0), 0) / a.length
+      : 0
+  const ready = async (leg, source) => {
+    const state = (await app.rpc('state.get')).snapshot
+    if (state.outputs?.length || state.nodes.program?.selection?.active !== leg) return false
+    return app.evaluate(`(() => {
+      const canvas = document.querySelector('canvas[aria-label="Live preview"]')
+      const side = canvas?.closest('aside')
+      const selected = document.querySelector('.react-flow__edge[data-testid="rf__edge-${leg === 'backup' ? 'secondary' : 'primary'}"]')
+      const other = document.querySelector('.react-flow__edge[data-testid="rf__edge-${leg === 'backup' ? 'primary' : 'secondary'}"]')
+      return !!canvas && side.innerText.includes('Showing the stream at ' + ${JSON.stringify(source)}) &&
+        !!side.querySelector('[aria-label="L peak level"]') && !!side.querySelector('[aria-label="R peak level"]') &&
+        selected?.classList.contains('live') && !other?.classList.contains('live') &&
+        selected.classList.contains('backup')===${leg === 'backup'}
+    })()`)
+  }
+  await waitFor(
+    'qualified standby and main monitor',
+    async () => (await enabled('Cut main')) && (await ready('main', 'Main encoder')),
+    60_000
+  )
+  check(true, 'Program shows main with stereo meters and only the selected input animates')
+  const bars = await frame()
+  check(bars.some((v) => v > 160) && bars.some((v) => v < 30), 'the monitor drew the colour bars')
+  await screenshot('.main.png')
+  await click('Cut main')
+  await waitFor(
+    'backup monitor and route',
+    async () => (await enabled('Restore main')) && (await ready('backup', 'Standby card')),
+    40_000
+  )
+  check(true, 'stopping the main encoder selects and previews the amber standby route')
+  const card = await waitFor('monitor to change to the standby card', async () => {
+    const current = await frame()
+    return changes(bars, current) > 0.2 && current
+  })
+  await waitFor('motion on the standby card', async () => changes(card, await frame()) > 0.005)
+  check(true, 'sampled pixels changed with the standby animation')
+  await app.evaluate(`document.querySelectorAll('button[aria-label="Dismiss"]').forEach(b=>b.click())`)
+  await screenshot('.backup.png')
+  await click('Restore main')
+  await waitFor(
+    'steady return and main monitor',
+    async () => (await enabled('Cut main')) && (await ready('main', 'Main encoder')),
+    40_000
+  )
+  await waitFor('the original bars to return', async () => {
+    const current = await frame()
+    return bars.length === current.length && changes(bars, current) < 0.02
+  })
+  check(true, 'the local rehearsal returned to main with no external outputs')
+  await click('Stop')
+  await waitFor('demo stopped', async () => (await app.rpc('state.get')).snapshot.status === 'idle')
+
+  // A missing track must block Start until an operator explicitly chooses silence.
+  const clip = join(workDir, 'video-only.mp4')
+  execFileSync(
+    process.env.COIL_FFMPEG || 'ffmpeg',
+    [
+      '-nostdin',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=320x180:r=30',
+      '-t',
+      '2',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      clip
+    ],
+    { windowsHide: true, timeout: 15000 }
+  )
+  const videoDoc = {
+    ...doc,
+    id: 'video-only',
+    nodes: [
+      { ...doc.nodes[0], type: 'input.file', config: { path: clip, audioTracks: '1', loop: true } },
+      ...doc.nodes.slice(1)
+    ]
+  }
+  await app.rpc('doc.save', { doc: videoDoc })
+  await app.send('Page.reload')
+  await waitFor('video-only warning', () =>
+    app.evaluate(`document.body.innerText.includes('This file has no audio.')`)
+  )
+  check(!(await enabled('Start')) && !(await enabled('Preview')), 'a file without sound requires a decision')
+  await app.evaluate(`document.querySelector('.react-flow__node[data-id="bars"]').click()`)
+  await waitFor('silent stereo option', () =>
+    app.evaluate(`!!document.getElementById('bars-allowSilentVideo')`)
+  )
+  check(
+    await app.evaluate(`!document.getElementById('bars-allowSilentVideo').checked`),
+    'silence is off by default'
+  )
+  await app.evaluate(`document.getElementById('bars-allowSilentVideo').click()`)
+  await waitFor(
+    'silent stereo choice reviewed',
+    async () =>
+      (await enabled('Start')) &&
+      (await app.evaluate(`document.body.innerText.includes('Coil will supply silent stereo')`))
+  )
+  await waitFor(
+    'silent stereo choice saved',
+    async () =>
+      (await app.rpc('state.get')).doc?.nodes.find((n) => n.id === 'bars')?.config.allowSilentVideo === true
+  )
+  const reviewed = await app.rpc('engine.plan', { doc: (await app.rpc('state.get')).doc })
+  check(
+    reviewed.commands.find((w) => w.id === 'source:bars')?.command.includes('anullsrc=r=48000:cl=stereo'),
+    'the reviewed command includes the approved stereo source'
+  )
+  await screenshot('.video-only.png')
 
   // --- keys ---
   let state = await app.rpc('state.get')
@@ -231,8 +439,52 @@ try {
     log(`screenshot: ${screenshotFile}`)
   }
 
+  await waitFor('live output status', () =>
+    app.evaluate(`document.querySelector('[aria-label="Applied outputs"]')?.innerText.includes('Writing')`)
+  )
+  await click('Activity')
+  await waitFor('activity after reload', () =>
+    app.evaluate(`document.querySelector('dialog[open]')?.innerText.includes('Pipeline started.')`)
+  )
+  check(true, 'the applied destination and engine events survived the page reload')
+  if (screenshotFile) {
+    await sleep(450)
+    const shot = await app.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(screenshotFile + '.activity.png', Buffer.from(shot.data, 'base64'))
+  }
+  await app.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads })
+  await click('Save diagnostics')
+  const report = await waitFor('downloaded diagnostics', () => {
+    const path = readdirSync(downloads).find((name) => /^coil-diagnostics-.*\.json$/.test(name))
+    return path && JSON.parse(readFileSync(join(downloads, path), 'utf8'))
+  })
+  check(
+    report.format === 'coil-diagnostics-v1' &&
+      report.connected &&
+      report.outputs.length === 1 &&
+      report.outputs[0].state === 'running' &&
+      report.workers.length === 4 &&
+      ![
+        SECRET,
+        'smoke_key',
+        'Desktop smoke test',
+        'desktop-smoke',
+        'playlist.m3u8',
+        state.snapshot.planId
+      ].some((marker) => JSON.stringify(report).includes(marker)),
+    'the Activity download contains live measurements and omits keys, names, plan IDs and paths'
+  )
+  await click('Close')
+  await click('Stop')
+  await click('Keep running')
+  state = await app.rpc('state.get')
+  check(
+    state.snapshot.workers.map((w) => w.pid).join(',') === pids,
+    'cancelling Stop left the pipeline intact'
+  )
   // --- stop, quit, and nothing left behind ---
-  await app.rpc('engine.stop')
+  await click('Stop')
+  await click('Stop all')
   await waitFor('the pipeline to stop', async () => (await app.rpc('state.get')).snapshot.status === 'idle')
   app.evaluate('window.close()').catch(() => {})
   const code = await Promise.race([app.exit, sleep(30_000).then(() => 'timeout')])
@@ -250,6 +502,42 @@ try {
   check(state.secretIds.includes('smoke_key'), 'the key survived the restart')
   check(state.doc?.id === 'desktop-smoke', 'the pipeline survived the restart')
   check(state.snapshot.status === 'idle', 'nothing starts by itself on launch')
+
+  // Edit a held destination. An unapplied edit must never release the old destination.
+  const changedDir = join(workDir, 'updated')
+  mkdirSync(changedDir)
+  await waitFor('Preview enabled', () => enabled('Preview'))
+  await click('Preview')
+  await waitFor('preview ready', () => enabled('Start the output'))
+  await app.evaluate(`document.querySelector('.react-flow__node[data-id="hls"]').click()`)
+  await waitFor('HLS folder field', () =>
+    app.evaluate(
+      `[...document.querySelectorAll('aside input')].some(el=>el.value===${JSON.stringify(hlsDir)})`
+    )
+  )
+  await app.evaluate(`(() => {
+    const input = [...document.querySelectorAll('aside input')].find(el=>el.value===${JSON.stringify(hlsDir)})
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input,${JSON.stringify(changedDir)})
+    input.dispatchEvent(new Event('input', {bubbles:true}))
+  })()`)
+  await waitFor('held edit to require Apply', () => enabled('Apply changes'))
+  check(
+    !(await enabled('Start the output')) &&
+      !(await app.evaluate(`!!document.querySelector('button[aria-label="Start HLS to folder"]')`)),
+    'a pending destination cannot start from the toolbar or block'
+  )
+  await click('Apply changes')
+  await waitFor('applied destination to be ready', () => enabled('Start the output'))
+  check(!existsSync(join(changedDir, 'playlist.m3u8')), 'Apply kept the edited destination held')
+  await click('Start the output')
+  await waitFor('HLS at the edited destination', () => existsSync(join(changedDir, 'playlist.m3u8')))
+  check(true, 'explicit Start wrote the edited destination')
+  await click('Stop')
+  await click('Stop all')
+  await waitFor(
+    'Preview pipeline stopped',
+    async () => (await app.rpc('state.get')).snapshot.status === 'idle'
+  )
   app.evaluate('window.close()').catch(() => {})
   const second = await Promise.race([app.exit, sleep(30_000).then(() => 'timeout')])
   check(second === 0, `the second run quit cleanly (exit ${second})`)
@@ -261,6 +549,10 @@ try {
   if (app?.isRunning()) {
     try {
       const { snapshot } = await app.rpc('state.get')
+      if (screenshotFile) {
+        const shot = await app.send('Page.captureScreenshot', { format: 'png' })
+        writeFileSync(screenshotFile + '.failure.png', Buffer.from(shot.data, 'base64'))
+      }
       console.error(`[desktop-smoke] engine: ${snapshot.status}`, JSON.stringify(snapshot.diagnostics))
       for (const w of snapshot.workers)
         console.error(`[desktop-smoke]   ${w.id}: ${w.state}`, w.lastExit ?? '')
@@ -271,7 +563,16 @@ try {
       // The app is past answering.
     }
   }
-  if (app?.isRunning()) app.child.kill()
+  if (app?.isRunning()) {
+    try {
+      await app.rpc('engine.stop')
+      await app.evaluate('window.close()').catch(() => {})
+      await Promise.race([app.exit, sleep(5000)])
+    } catch {
+      /* the app is already going away */
+    }
+    if (app.isRunning()) app.child.kill()
+  }
 } finally {
   if (!args.includes('--keep')) {
     await sleep(500)

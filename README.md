@@ -5,15 +5,24 @@
   </picture>
 </h1>
 
-A video streaming toolbox. You describe a pipeline as blocks (inputs, picture and sound processing, encoders, outputs) and Coil keeps it
-running: one encode fanned out to many destinations, each destination isolated from the others, with automatic
-recovery when a source, a destination or a process fails.
+Build a live video pipeline from blocks. Take a contribution feed over SRT, keep an RTMP standby ready,
+encode once and send the program to several destinations. Each sender has its own supervisor, so a
+destination that stops responding can reconnect while the others keep running.
 
-> **Status: alpha, run from source.** The runtime engine, the visual editor and the desktop app around them are
-> working and tested on Windows. An installer, a bundled ffmpeg and code signing are not done yet.
-> [docs/handoff.md](docs/handoff.md) says where the project stands, what has been proven and what has not;
-> [the design doc](docs/design/0001-runtime-architecture.md) says why it is built this way and
-> [what was built](docs/design/0001-runtime-architecture.md#14-implementation-status-2026-11-10).
+> **Windows alpha for lab evaluation.** If you have the x64 ZIP, follow the
+> [first-run guide](docs/windows-preview.md). Read the [release notes](docs/releases/2.0.0-alpha.0.md)
+> for measured switch times. To build it yourself, see [Quick start](#quick-start).
+> Failover can include a visible pause or slate. Confirm picture and sound at the actual receivers
+> and keep an independent backup path. See [verified coverage](docs/handoff.md)
+> and [runtime design](docs/design/0001-runtime-architecture.md) for current limits.
+
+![Coil on Windows showing the selected amber standby path, moving test card and stereo levels](docs/failover-rehearsal.png)
+
+**Watch a switch in the editor.** After [setup](#quick-start), run `npm run desktop`. On an empty
+canvas choose **Load failover demo** and press **Start**. When both sources are ready, press
+**Cut main**. Watch the green route give way to amber and the colour bars change to a moving card.
+Press **Restore main** to see the four-second return hold. The [sample](examples/failover-rehearsal.json)
+uses two generated signals and a passive alarm. It opens no capture device and sends nothing off the machine.
 
 ## How it works
 
@@ -33,11 +42,12 @@ file ── source worker ► │ src/file                                 ├�
 
 ## Quick start
 
-Requirements: Node.js 22.12 or newer, and `ffmpeg` on your PATH (a full build is best: libx264, plus SRT, libx265, drawtext and zscale for the blocks that use them; anything
-missing is reported before a pipeline starts, never halfway through).
+Use Node.js 22.12 or newer with `ffmpeg` and `ffprobe` from the same build on PATH. A full build
+with libx264, SRT, libx265, drawtext and zscale covers the widest range of blocks. Preflight checks
+the selected pipeline and local capabilities. Confirm remote destinations separately.
 
 ```bash
-npm install
+npm ci
 ```
 
 ```bash
@@ -46,7 +56,19 @@ npm run fetch-binaries
 
 `fetch-binaries` downloads the pinned MediaMTX release and verifies its SHA-256 before unpacking it.
 
-Then open the desktop app:
+### Try a live failure
+
+```bash
+npm run demo:contribution
+```
+
+Coil generates two moving test signals, cuts the SRT main feed and brings it back. Three local
+receivers measure the switch to the RTMP backup, check the picture and reference tone, and inspect
+UDP transport continuity. No accounts or capture devices are needed. Use `-- --profile 360p` on
+a smaller machine or `-- --primary udp` to rehearse UDP source loss. For a staffed test, start with
+[the example pipeline](examples/windows-contribution.json) and the [operator guide](docs/windows-contribution.md).
+
+### Open the desktop editor
 
 ```bash
 npm run desktop
@@ -65,20 +87,32 @@ bar under the toolbar says exactly what **Apply changes** will restart and what 
 recorded, and you can select any block to see its picture and sound levels, including what the crop, overlays
 and encoder settings will give a destination. A destination that is not filled in yet does not stand in
 the way. Start each output with the ▶ on its block when you are ready, or all of them with **Start all
-outputs**.
+outputs**. If you change a held destination, review **Apply changes** first. The destination stays held
+after Apply. Check it again before pressing Start.
 
-**One block at a time.** While the pipeline runs, every encoder and output has its own ■ and ▶. Stopping
-one stops that block's process and nothing else: the other destinations stay connected and keep their uptime. A
-stopped encoder takes its own outputs off with it, and they return when it is started again.
+**One block at a time.** Each encoder and output has its own ■ and ▶ on the applied canvas. Stopping
+one output leaves the others running. Stopping an encoder can take its outputs off air or cause a
+switch to backup. Dependent outputs can restart when the encoder starts again. While the canvas has
+unapplied changes, the Program strip and global Stop still follow the running pipeline. Apply or undo
+the edits before using individual controls. Only the selected, available switch input animates.
+Amber and **On backup** identify the standby route.
 
 **Names.** Select a block and type over its title to give it a name of your own ("Twitch", "Studio camera").
-The name is used everywhere the block is mentioned, and renaming never restarts anything.
+Renaming a block keeps its processes running.
+
+**Program and Activity.** The Program strip follows the applied pipeline while you edit. It shows the
+selected source, standby readiness, fallback and individual sender states. **Sending** means the sender
+is progressing. Check the return feed for delivery. **Activity** shows speeds, drift, dropped frames,
+restarts and recent events in UTC. **Save diagnostics** exports numbered measurements and event types
+without names, addresses, keys or log text. If the editor loses contact, recheck the receivers before
+restarting. Stopping a transmitting pipeline asks for confirmation.
 
 In the desktop app, file and folder settings have a **Browse** button, and the stream keys you enter are kept
 across restarts, encrypted with a key your operating system holds (DPAPI on Windows, the keychain on macOS). The
-engine runs in a process of its own, so reloading or closing a stuck window never interrupts a stream; quitting the
-app does stop it, and asks first. In the browser, keys are held in memory until the engine stops. Either way they
-are never written into the pipeline file.
+engine runs in a process of its own, so reloading the editor keeps the stream running. Quitting the app
+stops it and asks first. In the browser, keys are held in memory until the engine stops. Use the key
+fields to keep credentials out of the pipeline file. Credentials embedded directly in addresses are
+part of the document.
 
 The editor is served on `127.0.0.1` only and its address carries an access token, so other machines and other
 websites cannot reach it.
@@ -89,7 +123,14 @@ To build a folder you can copy to another Windows machine (no installer yet; tha
 npm run package
 ```
 
-The app is then in `apps/desktop/release/win-unpacked`.
+The unsigned app is in `apps/desktop/release/win-unpacked`. Keep the folder together. MediaMTX is
+included. The target machine needs FFmpeg and FFprobe. Use `npm run test:package:windows` to
+build and exercise the unpacked executable on a Windows desktop.
+
+From a clean commit, `npm run preview:windows` builds the unsigned x64 ZIP, a source ZIP from the
+same commit and `SHA256SUMS.txt` under `apps/desktop/release/preview/`. Use
+`npm run preview:windows -- --check` to inspect an in-progress build without making archives.
+See the [preview guide](docs/windows-preview.md) for requirements and the first cut.
 
 You can also run a pipeline file without the editor. Copy [examples/file-to-hls.json](examples/file-to-hls.json),
 point `path` at a video file and `dir` at an existing folder, and:
@@ -112,15 +153,15 @@ npm run engine -- serve [--open]              Run the editor's backend and serve
 
 Useful `run` options:
 
-| Option             | What it does                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------- |
-| `--secrets <file>` | JSON file of secret values, e.g. `{ "twitch_key": "live_…" }`                         |
-| `--watch`          | Re-apply the pipeline file when it changes. Only the affected processes are restarted |
-| `--verbose`        | Print worker log lines (always redacted)                                              |
-| `--json`           | Emit engine events as JSON lines                                                      |
-| `--duration <sec>` | Stop after this long                                                                  |
+| Option             | What it does                                                                                 |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| `--secrets <file>` | JSON file of secret values, e.g. `{ "twitch_key": "live_…" }`                                |
+| `--watch`          | Keep the active run through a partial save or invalid edit and apply the next valid document |
+| `--verbose`        | Print worker log lines (always redacted)                                                     |
+| `--json`           | Emit engine events as JSON lines                                                             |
+| `--duration <sec>` | Stop after this long                                                                         |
 
-Stream keys never go in the pipeline file. A block refers to a secret by id (`{ "$secret": "twitch_key" }`) and
+Keep stream keys outside the pipeline file. A block refers to a secret by id (`{ "$secret": "twitch_key" }`) and
 the value comes from the secrets file or from an environment variable named `COIL_SECRET_<id>`. Secrets and
 internal credentials are masked in everything the engine logs or prints.
 
@@ -216,16 +257,19 @@ A **Backup switch** takes two sources, _main_ and _backup_ (inputs or encoders),
 - It moves to the backup when the main source has been gone for the time you set (3 seconds by default), and back
   when main has returned and stayed for a while (10 seconds), so one hiccup or a reconnecting encoder does not
   make the stream jump back and forth. The block shows which source is on air and what it is waiting for.
-- Put an Encoder after it. A switch restarts that Encoder to read the other source, which viewers see as a second
-  or two of the fallback slate; every output after the Encoder stays connected. An output connected straight to a
-  switch reconnects to its destination on each switch instead, and the editor warns about that.
+- Put an Encoder after it. A switch restarts the Encoder to read the other source. Its fallback can
+  cover the change while the senders keep their connections. Receivers can still see a gap. An
+  output connected directly to the switch reconnects when the selected source changes.
 - Its _Source_ setting can also hold it on main or on backup. That can be changed while the pipeline runs, which
   makes it a manual switch between two sources.
 - With _Also switch on a bad picture or sound_ turned on, it treats the main source as lost while its picture is
   black or frozen or its sound is silent, even though the sender is still connected. That costs one extra decode
   of the main source.
-- Both sources must carry the same number of audio tracks. They may differ in everything else; the Encoder
-  evens that out.
+- _Check the backup before switching_ requires a full observation window of moving video and sound
+  before an automatic take. It uses one more decode. Leave it off for a deliberate still or silent
+  standby. A manual hold overrides automatic selection.
+- Both sources must carry the same number of audio tracks. Confirm audio layouts, captions, cadence
+  and picture format through the encoder and on fallback.
 
 ### Audio tracks
 
@@ -237,6 +281,13 @@ carried through.
   swaps the first two. An ingest block has _Audio tracks sent_ instead, since the sender decides.
   **Detect tracks**, under the field, asks the file, address or stream what it holds and lists its tracks with
   their language, codec and channels; click a track to bring it in or leave it out.
+- **For a File input**, Coil checks the recording with FFprobe before applying it. A missing track or
+  an ambiguous language blocks the change. Use the track number for a language shared by two tracks.
+  For an intentionally video-only clip, leave **Audio tracks** at `1` and turn on **Supply silent
+  stereo for video-only files**. Coil warns about the silence and supplies a 48 kHz stereo track.
+  A backup checked for sound will still fail a silence check.
+- **MPEG-TS recordings** use a local SRT connection to carry their original picture and audio into the
+  hub. The container is detected from the file contents, so renaming a file is unnecessary.
 - **An Encoder** encodes every track it is given, each with the same settings and the same sound blocks.
 - **At an output**, MPEG-TS (SRT, UDP), RTSP and recordings can send `all` tracks or a list such as `2, 1`, and
   label them with languages (`eng, spa`). RTMP and HLS outputs take one track; _Audio track_ says which. So one
@@ -279,7 +330,7 @@ spikes/m0-hub/       the experiments the architecture was validated with
 npm run check
 ```
 
-runs the typecheck, lint and unit tests (about 330 tests, no external programs needed).
+runs the typecheck, lint and unit tests without media binaries.
 
 ```bash
 npm run dev
@@ -293,14 +344,37 @@ npm run test:integration
 
 runs the integration and chaos suite: a real hub and real ffmpeg processes streaming to a stand-in platform,
 with encoders, outputs, the hub and destinations killed or frozen along the way. It needs `ffmpeg` and the
-fetched MediaMTX, and takes eight to nine minutes.
+fetched MediaMTX. Set `COIL_SKIP_SCREEN=1` to omit the Windows screen-capture test.
+
+```bash
+npm run test:network
+```
+
+exercises [destination isolation](docs/windows-contribution.md#interrupt-one-destination) with a
+blocked RTMP receiver, dropped and delayed SRT datagrams and a complete SRT outage. It uses generated
+signals and local sockets. The same tests run in the integration suite.
+
+```bash
+npm run test:soak -- --seconds 43200 --report coil-soak-12h.ndjson
+```
+
+runs the [three-output endurance test](docs/windows-contribution.md#endurance-test) with continuous
+receiver decoding, MPEG-TS timing checks and per-process resource samples. Both the rehearsal and
+the endurance test compare picture and sound timestamps on each path. Encoders fed by SRT or UDP
+use the media clock on both sides of the switch. The endurance test also looks for
+dropouts longer than 20 ms in the continuous test tone, even when the pitch is still recognisable.
+
+Check the saved evidence with `npm run report:soak -- --report coil-soak-12h.ndjson`.
+Require a zero exit from both commands. The [result guide](docs/windows-contribution.md#read-the-result)
+explains how to distinguish a short pilot from an interrupted or failed run.
 
 ```bash
 npm run test:desktop
 ```
 
-builds the desktop app and drives the real window end to end: keys, a pipeline, a reload, quit. It needs a
-display, so CI does not run it.
+builds the desktop app and checks its real window with synthetic signals. It tests the selected
+path, monitor pixels, stereo meters, encrypted keys, saved diagnostics, a held destination edit,
+reload and shutdown. It needs a display.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a block, and [docs/handoff.md](docs/handoff.md) for the
 state of the project and how work on it is done.
@@ -322,5 +396,7 @@ In short: you may use, change and share Coil. If you share a changed version, or
 version over a network (as a hosted service, for example), you must make its source available to them under the
 same licence.
 
-Coil runs ffmpeg and MediaMTX as separate programs and does not include them. MediaMTX (MIT) is downloaded by
-`npm run fetch-binaries`; ffmpeg comes from your PATH, under its own licence.
+Coil runs FFmpeg and MediaMTX as separate programs. The Windows preview includes MediaMTX and
+its MIT licence in `resources/binaries`. A source checkout obtains it with `npm run fetch-binaries`.
+Supply the FFmpeg and FFprobe command-line tools on PATH. See `build.json` in the Windows ZIP for
+the commit, component inventory and matching source archive.

@@ -1,3 +1,5 @@
+import { createSocket } from 'node:dgram'
+import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -71,6 +73,67 @@ describe('preflight', () => {
     const found = await preflight(d, compile(d), { binaries: {}, secrets })
     return found.map((x) => [x.code, x.nodeId, x.field].filter(Boolean).join(' '))
   }
+
+  it('checks SRT passphrase length in bytes without printing the value', async () => {
+    const nodes = [
+      {
+        id: 'a',
+        type: 'input.srtCaller',
+        config: { host: '127.0.0.1', port: 1777, passphrase: { $secret: 'pull' } }
+      },
+      {
+        id: 'b',
+        type: 'output.srt',
+        config: { host: '127.0.0.1', port: 1778, passphrase: { $secret: 'send' } }
+      }
+    ]
+    expect(await check(nodes, ['a>b'], { pull: 'x'.repeat(9), send: 'é'.repeat(41) })).toEqual(
+      expect.arrayContaining(['preflight.srtPassphrase a passphrase', 'preflight.srtPassphrase b passphrase'])
+    )
+    expect(await check(nodes, ['a>b'], { pull: 'é'.repeat(5), send: 'x'.repeat(80) })).toEqual([
+      'preflight.hubMissing',
+      'preflight.ffmpegMissing'
+    ])
+  })
+
+  it('finds a live UDP binding, and permits its own binding when applying an edit', async () => {
+    const socket = createSocket('udp4')
+    socket.bind(0, '127.0.0.1')
+    await once(socket, 'listening')
+    try {
+      const port = socket.address().port
+      const d = doc(
+        [
+          { id: 'feed', type: 'input.udp', config: { port, exposure: 'local' } },
+          { id: 'send', type: 'output.hls', config: { dir } }
+        ],
+        ['feed>send']
+      )
+      const ctx = { binaries: {}, secrets: {} }
+      const plan = compile(d)
+      expect(await preflight(d, plan, ctx)).toContainEqual(
+        expect.objectContaining({ nodeId: 'feed', code: 'preflight.portInUse' })
+      )
+      expect(
+        await preflight(d, plan, { ...ctx, heldUdp: new Set([`127.0.0.1:${port}`]) })
+      ).not.toContainEqual(expect.objectContaining({ code: 'preflight.portInUse' }))
+    } finally {
+      socket.close()
+    }
+  })
+
+  it('finds two planned listeners on a single datagram port', async () => {
+    const found = await check(
+      [
+        { id: 'feed', type: 'input.udp', config: { port: 24551 } },
+        { id: 'send', type: 'output.srtListen', config: { port: 24551, streamKey: { $secret: 'access' } } }
+      ],
+      ['feed>send'],
+      { access: 'reserved:separator' }
+    )
+    expect(found).toContain('preflight.udpConflict feed port')
+    expect(found).toContain('preflight.srtKey send streamKey')
+  })
 
   it('reports missing binaries with how to fix them', async () => {
     const found = await check(

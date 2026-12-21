@@ -1,25 +1,47 @@
-/** Splits a byte stream into lines. Chunks can end mid-line; the remainder is held until the next chunk. */
-export class LineSplitter {
-  private buf = ''
+import { StringDecoder } from 'node:string_decoder'
 
-  constructor(private readonly onLine: (line: string) => void) {}
+/**
+ * A read can split a UTF-8 credential or a CRLF. Decode before redaction. Drop an oversized
+ * line in full: logging just its prefix or tail could disclose part of a credential.
+ */
+export class LineSplitter {
+  private readonly decoder = new StringDecoder('utf8')
+  private partial = ''
+  private discarding = false
+
+  constructor(
+    private readonly onLine: (line: string) => void,
+    private readonly maxChars = 16384
+  ) {}
 
   push(chunk: string | Uint8Array): void {
-    this.buf += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-    let start = 0
-    for (let i = 0; i < this.buf.length; i++) {
-      const c = this.buf.charCodeAt(i)
-      if (c !== 10 && c !== 13) continue
-      if (i > start) this.onLine(this.buf.slice(start, i))
-      start = i + 1
-    }
-    this.buf = this.buf.slice(start)
+    this.consume(typeof chunk === 'string' ? chunk : this.decoder.write(chunk))
   }
 
-  /** Emit whatever is left (the process ended without a trailing newline). */
+  private consume(text: string): void {
+    let start = 0
+    for (let i = 0; i <= text.length; i++) {
+      if (i !== text.length && text.charCodeAt(i) !== 10 && text.charCodeAt(i) !== 13) continue
+      if (!this.discarding) {
+        if (this.partial.length + i - start > this.maxChars) {
+          this.discarding = true
+          this.partial = ''
+          this.onLine('[overlong process line omitted]')
+        } else this.partial += text.slice(start, i)
+      }
+      if (i === text.length) return
+      if (this.partial) this.onLine(this.partial)
+      this.partial = ''
+      this.discarding = false
+      start = i + 1
+    }
+  }
+
   flush(): void {
-    if (this.buf.length > 0) this.onLine(this.buf)
-    this.buf = ''
+    this.consume(this.decoder.end())
+    if (this.partial) this.onLine(this.partial)
+    this.partial = ''
+    this.discarding = false
   }
 }
 
@@ -27,6 +49,7 @@ export class LineSplitter {
 export interface ProgressRecord {
   /** Media time written so far, in microseconds. `null` while ffmpeg reports N/A. */
   outTimeUs: number | null
+  videoFrames?: number
   fps?: number
   bitrateKbps?: number
   speed?: number
@@ -49,6 +72,15 @@ const num = (v: string | undefined): number | undefined => {
 export class ProgressParser {
   private readonly lines: LineSplitter
   private cur: Record<string, string> = {}
+  private static readonly fields = new Set([
+    'out_time_us',
+    'frame',
+    'fps',
+    'bitrate',
+    'speed',
+    'drop_frames',
+    'dup_frames'
+  ])
 
   constructor(onRecord: (record: ProgressRecord) => void) {
     this.lines = new LineSplitter((line) => {
@@ -58,12 +90,14 @@ export class ProgressParser {
       const key = line.slice(0, eq).trim()
       const value = line.slice(eq + 1).trim()
       if (key !== 'progress') {
-        this.cur[key] = value
+        if (ProgressParser.fields.has(key)) this.cur[key] = value
         return
       }
       const c = this.cur
       this.cur = {}
       const record: ProgressRecord = { outTimeUs: num(c.out_time_us) ?? null, end: value === 'end' }
+      const frames = num(c.frame)
+      if (frames !== undefined) record.videoFrames = frames
       const fps = num(c.fps)
       if (fps !== undefined) record.fps = fps
       const bitrate = num(c.bitrate) // "2500.3kbits/s"

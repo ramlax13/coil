@@ -36,7 +36,7 @@ describe('backup source, end to end', () => {
   let backup: Publisher | undefined
   let urlOf: (nodeId: string) => string
 
-  const doc = (mode: 'auto' | 'main' | 'backup', port: number) => ({
+  const doc = (mode: 'auto' | 'main' | 'backup', port: number, verifyBackup = false) => ({
     schemaVersion: 1,
     id: 'it-failover',
     nodes: [
@@ -50,7 +50,11 @@ describe('backup source, end to end', () => {
         type: 'input.rtmpListen',
         config: { port, exposure: 'local', streamKey: { $secret: 'spare' } }
       },
-      { id: 'sw', type: 'switch.failover', config: { mode, switchAfterSec: 2, returnAfterSec: 3 } },
+      {
+        id: 'sw',
+        type: 'switch.failover',
+        config: { mode, switchAfterSec: 2, returnAfterSec: 3, verifyBackup, faultAfterSec: 2 }
+      },
       {
         id: 'enc',
         type: 'process.encode',
@@ -162,6 +166,51 @@ describe('backup source, end to end', () => {
     )
     expect(allRunning(engine, ['encode:enc', 'egress:out'])).toBe(true)
   })
+
+  it('rejects connected frozen and black backups until a moving standby with sound qualifies', async () => {
+    const pid = outputPid()
+    const result = await engine.apply(doc('auto', port, true), secrets)
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true)
+    const backupIssue = (quality: string) => () =>
+      sw()?.detail?.includes('Backup has a fault (' + quality) === true
+    // The previous sender is blue but static. The guard must never qualify it during warmup.
+    const ready: boolean[] = []
+    const unsubscribe = engine.on((event) => {
+      if (event.type === 'snapshot' && event.snapshot.nodes.sw?.selection) {
+        ready.push(event.snapshot.nodes.sw.selection.backupReady)
+      }
+    })
+    try {
+      await explainOnFailure(engine, waitFor('frozen standby rejected', backupIssue('frozen picture'), 20000))
+      await backup!.stop()
+      await waitFor('spare disconnected', () => engine.getSnapshot().nodes.spare?.state !== 'running')
+      backup = publishTestPattern(urlOf('spare'), '640x360', 30, 'color=c=black')
+      await explainOnFailure(engine, waitFor('black standby rejected', backupIssue('black picture'), 20000))
+      expect(engine.getSnapshot().nodes.spare?.state).toBe('running')
+      await main!.stop()
+      await waitFor('main gone', () => !sw()?.selection?.mainReady)
+      const now = performance.now()
+      await waitFor('the normal take time to elapse', () => performance.now() - now > 3000)
+      expect(sw()?.selection).toMatchObject({ active: 'main', backupReady: false })
+      expect(ready).not.toContain(true)
+      expect(engine.getSnapshot().outputs?.[0]?.state).toBe('fallback')
+      expect(outputPid()).toBe(pid)
+    } finally {
+      unsubscribe()
+    }
+    await backup.stop()
+    await waitFor('black source disconnected', () => engine.getSnapshot().nodes.spare?.state !== 'running')
+    backup = publishTestPattern(urlOf('spare'))
+    const qualified = await explainOnFailure(
+      engine,
+      waitFor('standby passes the guard', () => sw()?.selection?.active === 'backup', 30000)
+    )
+    expect(qualified).toBeGreaterThanOrEqual(2000)
+    expect(sw()?.selection?.backupReady).toBe(true)
+    await waitFor('encoder on standby', () => allRunning(engine, ['encode:enc', 'egress:out']))
+    expect(outputPid()).toBe(pid)
+    expect(await platform.receiving('onair')).toBe(true)
+  }, 90000)
 })
 
 /**
@@ -179,6 +228,9 @@ function publishRedThenBlack(url: string, liveSeconds: number): ChildProcess {
       ...['-hide_banner', '-loglevel', 'error'],
       ...['-re', '-f', 'lavfi', '-i', `${live};${dead};[live][dead]concat=n=2:v=1:a=0[out0]`],
       ...['-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'],
+      // A 600 ms edit to black before the sustained failure must not cause a take.
+      '-vf',
+      "drawbox=color=black:t=fill:enable='between(t,12,12.6)'",
       ...[
         '-c:v',
         'libx264',
@@ -290,6 +342,13 @@ describe('backup source on a bad picture, end to end', () => {
     )
     const outputPid = worker(engine.getSnapshot(), 'egress:out').pid
 
+    await waitFor(
+      'brief dip observed by the decoder',
+      () => engine.logTail('watch:sw').some((l) => l.line.includes('lavfi.black_end=')),
+      30000
+    )
+    expect(engine.getSnapshot().nodes.sw?.selection?.active).toBe('main')
+    expect(engine.getSnapshot().incidents?.filter((e) => e.kind === 'switch')).toHaveLength(0)
     // The main picture goes black. Its sender is still connected, and stays so.
     await explainOnFailure(
       engine,

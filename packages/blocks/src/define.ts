@@ -56,6 +56,12 @@ export interface FilterStep {
   needs?: string[]
 }
 
+/** File properties known after a local header check, before any live worker is stopped. */
+export interface FileMedia {
+  transportStream: boolean
+  audio: readonly { language?: string }[]
+}
+
 /** What the compiler hands a block when asking it for its part of the plan. */
 export interface PlanContext {
   nodeId: string
@@ -64,8 +70,14 @@ export interface PlanContext {
   self: string
   /** Hub path this block reads. Empty for inputs and filters. */
   upstream: string
+  /** Preserve the common MPEG-TS clock when encoding a contribution feed. */
+  contributionClock?: boolean
   /** Video codec of the stream this block reads, when an encoder upstream fixes it. */
   upstreamVideoCodec?: VideoCodec
+  /** Whether a reader can advertise enhanced RTMP for a source of unknown codec. */
+  enhancedRtmp?: boolean
+  /** Keyed by absolute path. A dry plan for a new file can precede its preflight. */
+  files?: ReadonlyMap<string, FileMedia>
   /** How many audio tracks the stream this block reads carries. 1 for inputs. */
   upstreamAudioTracks: number
   /** For a filter: the picture format of the encoder it runs in. */
@@ -95,6 +107,7 @@ export interface BlockPlan {
     backupArgv?: Arg[]
     /** The process watches the stream for faults and reports them in its log. */
     watch?: boolean
+    alarmTiming?: { blackAfterSec: number; frozenAfterSec: number }
     restart: RestartPolicy
     needs?: string[]
   }
@@ -112,6 +125,13 @@ export interface BlockPlan {
     returnAfterSec: number
     /** Watch the main source for these faults and treat it as lost while one lasts. */
     watch?: { blackAfterSec: number; frozenAfterSec: number; silentAfterSec: number; silenceBelowDb: number }
+    /** Independently qualify the standby before an automatic take. */
+    watchBackup?: {
+      blackAfterSec: number
+      frozenAfterSec: number
+      silentAfterSec: number
+      silenceBelowDb: number
+    }
   }
   diagnostics?: Omit<Diagnostic, 'nodeId'>[]
 }

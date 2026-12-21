@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { hasErrors, HostMethods, NodeIdSchema } from '@coil/schema'
 import type { HostEvent, HostMethod, HostParams, HostResult, PreviewSink } from '@coil/schema'
 import type { Engine } from '../engine'
-import { ingestAddress, listenerAddress } from '../hub/config'
 
 /** Where secret values live. The host never hands values back to a UI; it only uses them to run pipelines. */
 export interface SecretStore {
@@ -136,12 +135,14 @@ export class HostService {
     },
 
     'engine.plan': async ({ doc }) => {
+      const planId = this.opts.engine.planId
       const secrets = this.opts.secrets.all()
-      const result = this.opts.engine.plan(doc, secrets)
       // Include the pre-start checks (missing file, missing key, port in use), so the editor can show
       // what would block Start before the user presses it.
-      const diagnostics = await this.opts.engine.preflight(doc, secrets)
+      const result = await this.opts.engine.reviewPlan(doc, secrets)
+      const { diagnostics } = result
       return {
+        planId,
         plan: result.plan,
         diagnostics,
         // Asked a second time only when Start is blocked: would it start with the outputs held?
@@ -152,22 +153,25 @@ export class HostService {
       }
     },
 
-    'engine.apply': ({ doc, outputs }) =>
-      this.opts.engine.apply(doc, this.opts.secrets.all(), outputs ? { outputs } : {}),
+    'engine.apply': ({ doc, outputs, expectedPlanId }) =>
+      this.opts.engine.apply(doc, this.opts.secrets.all(), {
+        ...(outputs ? { outputs } : {}),
+        ...(expectedPlanId ? { expectedPlanId } : {})
+      }),
 
     'engine.setRunning': (change) => this.opts.engine.setRunning(change, this.opts.secrets.all()),
 
-    'engine.rename': ({ names }) => {
-      this.opts.engine.rename(names)
+    'engine.rename': ({ names, expectedPlanId }) => {
+      this.opts.engine.rename(names, expectedPlanId)
       return null
     },
 
-    'engine.stop': async () => {
-      await this.opts.engine.stop()
+    'engine.stop': async ({ expectedPlanId }) => {
+      await this.opts.engine.stop(expectedPlanId)
       return null
     },
 
-    'engine.restartWorker': ({ id }) => this.opts.engine.restartWorker(id),
+    'engine.restartWorker': ({ id, expectedPlanId }) => this.opts.engine.restartWorker(id, expectedPlanId),
 
     'engine.logTail': ({ workerId, count }) => this.opts.engine.logTail(workerId, count),
 
@@ -183,22 +187,9 @@ export class HostService {
       return null
     },
 
-    'ingest.address': ({ nodeId }) => {
-      const info = this.opts.engine.getSnapshot().ingests.find((i) => i.nodeId === nodeId)
-      if (!info) return null
-      const keyId = this.opts.engine.ingestKeyId(nodeId)
-      const key = keyId ? this.opts.secrets.all()[keyId] : undefined
-      if (key === undefined) return null
-      return ingestAddress(info, info.exposure === 'lan' ? lanAddress() : '127.0.0.1', key)
-    },
+    'ingest.address': ({ nodeId }) => this.opts.engine.activeIngestAddress(nodeId, lanAddress),
 
-    'listener.address': ({ nodeId }) => {
-      const info = this.opts.engine.listenerInfo(nodeId)
-      const key = info ? this.opts.secrets.all()[info.keyId] : undefined
-      if (!info || key === undefined) return null
-      const host = info.exposure === 'lan' ? lanAddress() : '127.0.0.1'
-      return { url: listenerAddress({ nodeId, port: info.port }, info.path, host, key) }
-    },
+    'listener.address': ({ nodeId }) => this.opts.engine.activeListenerAddress(nodeId, lanAddress),
 
     'devices.list': () => this.opts.engine.listDevices(),
 

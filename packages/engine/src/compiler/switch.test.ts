@@ -75,6 +75,34 @@ describe('a Backup switch', () => {
     expect(workerOf(plan, 'egress:out').switch).toBeUndefined()
   })
 
+  it.each(['input.udp', 'input.srtListen', 'input.srtCaller'])(
+    'retains the common clock of %s on a switch with an RTMP standby',
+    (type) => {
+      const input =
+        type === 'input.srtCaller'
+          ? { id: 'cam', type, config: { host: '127.0.0.1', port: 3000 } }
+          : type === 'input.udp'
+            ? { id: 'cam', type, config: { port: 3000 } }
+            : { ...ingest('cam'), type, config: { ...ingest('cam').config, port: 3000 } }
+      const plan = compile(
+        wired(
+          [input, ingest('spare'), sw(), enc(), out()],
+          ['cam>sw:main', 'spare>sw:backup', 'sw>enc', 'enc>out']
+        )
+      )
+      expect(plan.diagnostics.filter((d) => d.severity === 'error')).toEqual([])
+      const worker = workerOf(plan, 'encode:enc')
+      const hub = { ports: { rtsp: 8554, rtmp: 1935, srt: 8890 }, user: 'u', pass: 'p' }
+      const main = resolveArgv(worker.argv, { hub, secrets: {} }).argv
+      const backup = resolveArgv(worker.argv, { hub, secrets: {}, redirect: { 'src/cam': 'src/spare' } }).argv
+      expect(worker.needs).toContain('protocol:srt')
+      expect(main).not.toContain('-use_wallclock_as_timestamps')
+      expect(main[main.indexOf('-i') + 1]).toBe('srt://127.0.0.1:8890?streamid=read:src/cam:u:p')
+      expect(backup.join(' ')).toBe(main.join(' ').replace('src/cam', 'src/spare'))
+      expect(main.at(-1)).toBe('rtsp://u:p@127.0.0.1:8554/stage/enc')
+    }
+  )
+
   it('keeps both sources available to the encoder while they are away', () => {
     const paths = Object.fromEntries(basic().hubPaths.map((p) => [p.name, p.alwaysAvailable]))
     expect(paths).toEqual({ 'src/cam': true, 'src/spare': true, 'stage/enc': true })
@@ -222,6 +250,23 @@ describe('a Backup switch', () => {
       wired([ingest('a'), sw(), enc(), out()], ['a>sw:main', 'sw>enc', 'enc>sw:backup', 'enc>out'])
     )
     expect(codes(loop)).toContain('error:graph.cycle:sw')
+  })
+
+  it('checks the backup independently and requires both media tracks', () => {
+    const plan = compile(
+      wired(
+        [ingest('cam'), ingest('spare'), sw({ verifyBackup: true, faultAfterSec: 4 }), enc(), out()],
+        ['cam>sw:main', 'spare>sw:backup', 'sw>enc', 'enc>out']
+      )
+    )
+    expect(plan.diagnostics).toEqual([])
+    expect(plan.switches![0]?.watcher).toBeUndefined()
+    expect(plan.switches![0]?.standby).toEqual({ watcher: 'watch:backup:sw', checkSec: 4 })
+    const standby = workerOf(plan, 'watch:backup:sw')
+    expect(standby.reads).toBe('src/spare')
+    expect(standby.switch).toBeUndefined()
+    expect(standby.alarmTiming).toEqual({ blackAfterSec: 4, frozenAfterSec: 4 })
+    expect(displayArgv(standby.argv).join(' ')).toContain('-map 0:v:0 -map 0:a:0 ')
   })
 
   it('set to act on a bad picture or sound, gets a watcher on its main source and nothing else', () => {

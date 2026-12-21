@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { EngineSnapshot, WorkerSnapshot } from '@coil/schema'
 import { Engine, resolveBinaries } from '../src/index'
 import { freeTcpPort, freeUdpPort } from '../src/hub/ports'
+import { identifyTone } from './tone'
 
 /**
  * Integration harness: a real engine (real MediaMTX, real ffmpeg) streaming to
@@ -60,17 +61,19 @@ export async function waitFor<T>(
 const exec = (
   cmd: string,
   args: string[],
-  timeout = 30_000
+  timeout = 30_000,
+  cwd?: string
 ): Promise<{ stdout: string; stderr: string; code: number }> =>
   new Promise((resolve) => {
-    execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
+    execFile(cmd, args, { windowsHide: true, cwd, timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
       resolve({ stdout, stderr, code: err ? 1 : 0 })
     )
   })
 
 /** A short H.264 + AAC clip, 640x360 at 30 fps: what a file input would be given. */
-export async function makeClip(dir: string, seconds = 6): Promise<string> {
+export async function makeClip(dir: string, seconds = 6, cbrKbps?: number): Promise<string> {
   const file = join(dir, 'clip.mp4')
+  const rate = `${cbrKbps}k`
   const r = await exec(FFMPEG, [
     '-hide_banner',
     '-loglevel',
@@ -90,6 +93,7 @@ export async function makeClip(dir: string, seconds = 6): Promise<string> {
     'libx264',
     '-preset',
     'ultrafast',
+    ...(cbrKbps ? ['-b:v', rate, '-maxrate', rate, '-bufsize', rate, '-x264-params', 'nal-hrd=cbr'] : []),
     '-g',
     '30',
     '-pix_fmt',
@@ -132,9 +136,6 @@ export async function makeTrackClip(dir: string, seconds = 120): Promise<string>
   return file
 }
 
-/** Tones the tests use: the clip's three, and the test signal's first two. */
-const KNOWN_TONES = [440, 880, 1000, 1320]
-
 export interface AudioTrack {
   /** Which of the known tones this track carries, or NaN if it is none of them. */
   hz: number
@@ -147,53 +148,64 @@ export interface AudioTrack {
  * The audio tracks of a file or a live stream, in order, with what each one sounds like.
  * `input` is ffmpeg input arguments ending in the address.
  */
-export async function audioTracksOf(input: string[]): Promise<AudioTrack[]> {
-  const probed = await exec(FFPROBE, [
-    ...['-v', 'error'],
-    ...['-select_streams', 'a', '-show_entries', 'stream=id:stream_tags=language', '-of', 'json'],
-    ...input
-  ])
+export async function audioTracksOf(input: string[], cwd?: string): Promise<AudioTrack[]> {
+  const probed = await exec(
+    FFPROBE,
+    [
+      ...['-v', 'error'],
+      ...['-select_streams', 'a', '-show_entries', 'stream=id:stream_tags=language', '-of', 'json'],
+      ...input
+    ],
+    30_000,
+    cwd
+  )
+  if (probed.code) throw new Error('Audio probe failed or timed out: ' + probed.stderr.slice(-1200))
   const streams =
     (JSON.parse(probed.stdout || '{}') as { streams?: { id?: string; tags?: { language?: string } }[] })
       .streams ?? []
   const tracks: AudioTrack[] = []
   for (const [i, s] of streams.entries()) {
-    // Which of the known tones is this? Pass the track through a narrow filter around each and see
-    // where the energy is. (Counting zero crossings is simpler but a few dropped or padded samples,
-    // which a live encoder under load does produce, move the count by more than the tones differ.)
-    const bands = KNOWN_TONES.map(
-      (tone, k) => `[t${k}]bandpass=f=${tone}:width_type=h:w=20,volumedetect[o${k}]`
-    )
-    const graph =
-      `[0:a:${i}]atrim=start=1:end=4,asplit=${KNOWN_TONES.length}` +
-      KNOWN_TONES.map((_, k) => `[t${k}]`).join('') +
-      ';' +
-      bands.join(';')
-    const r = await exec(FFMPEG, [
-      ...['-hide_banner', '-nostats', ...input, '-filter_complex', graph],
-      ...KNOWN_TONES.flatMap((_, k) => ['-map', `[o${k}]`, '-f', 'null', '-'])
-    ])
-    // ffmpeg names each filter by its place in the graph: atrim 0, asplit 1, then a bandpass and a
-    // volumedetect per tone, so the meter for tone k is filter 3 + 2k.
-    const levels = KNOWN_TONES.map((_, k) => {
-      const found = new RegExp(
-        `Parsed_volumedetect_${3 + 2 * k} @ [^\\]]+\\] mean_volume: (-?[\\d.]+) dB`
-      ).exec(r.stderr)
-      return found ? Number(found[1]) : -Infinity
+    // Decode real samples. Live playlists can have a nonzero timestamp and FFmpeg's internal
+    // filter names vary across versions. Neither should influence which tone we hear.
+    const pcm = await new Promise<Buffer>((resolve, reject) => {
+      execFile(
+        FFMPEG,
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-loglevel',
+          'error',
+          ...input,
+          '-map',
+          `0:a:${i}`,
+          '-af',
+          'aresample=8000,asetpts=N/SR/TB',
+          '-ac',
+          '1',
+          '-t',
+          '4',
+          '-f',
+          's16le',
+          'pipe:1'
+        ],
+        { encoding: 'buffer', cwd, windowsHide: true, timeout: 30_000, maxBuffer: 1 << 20 },
+        (err, stdout, stderr) => {
+          if (err)
+            reject(
+              new Error(
+                `Audio decode of track ${i + 1} failed or timed out: ${stderr.toString().slice(-1200)}`
+              )
+            )
+          else resolve(stdout)
+        }
+      )
     })
-    // No measurement at all means ffmpeg could not read the track. Say why, rather than "not a tone".
-    if (levels.every((level) => level === -Infinity))
-      throw new Error(`could not measure audio track ${i + 1} of ${input.at(-1)}:\n${r.stderr.slice(-2000)}`)
-    const loudest = Math.max(...levels)
-    const others = levels.filter((level) => level !== loudest)
-    // A clear winner, or no answer: a track that is silent or carries something else is not a tone.
-    const known =
-      loudest > -60 && others.every((level) => loudest - level >= 12)
-        ? KNOWN_TONES[levels.indexOf(loudest)]
-        : undefined
-    const measured = NaN
+    // Ignore the first second of decoder startup, as in the original reference measurement.
+    const hz = identifyTone(pcm.subarray(16_000))
+    if (!Number.isFinite(hz))
+      throw new Error(`Track ${i + 1}: no distinct reference tone in ${pcm.length / 2} samples`)
     tracks.push({
-      hz: known ?? measured,
+      hz,
       ...(s.tags?.language ? { language: s.tags.language } : {}),
       ...(s.id ? { pid: Number(s.id) } : {})
     })
@@ -327,8 +339,33 @@ export class Platform {
   /** Start (or restart) the server on the same ports. */
   async up(): Promise<void> {
     if (this.proc) return
-    this.proc = spawn(MEDIAMTX, [this.configPath], { cwd: this.cwd, stdio: 'ignore', windowsHide: true })
-    await waitFor('platform API', () => this.api('/v3/paths/list').then((r) => r !== undefined), 15_000)
+    const proc = (this.proc = spawn(MEDIAMTX, [this.configPath], {
+      cwd: this.cwd,
+      stdio: 'ignore',
+      windowsHide: true
+    }))
+    let failed = false
+    proc.once('error', () => {
+      failed = true
+    })
+    try {
+      await waitFor(
+        'platform API',
+        () => {
+          if (failed || proc.exitCode !== null || proc.signalCode !== null)
+            throw new Error('Receiving platform stopped during startup')
+          return this.api('/v3/paths/list').then((r) => r !== undefined)
+        },
+        15_000
+      )
+    } catch (err) {
+      await this.down()
+      throw err
+    }
+  }
+
+  get pid(): number | undefined {
+    return this.proc?.pid
   }
 
   /** Kill the server: the destination has gone away. */
@@ -336,7 +373,8 @@ export class Platform {
     const proc = this.proc
     if (!proc) return
     this.proc = null
-    const exited = new Promise((resolve) => proc.once('exit', resolve))
+    if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return
+    const exited = new Promise((resolve) => proc.once('close', resolve))
     proc.kill('SIGKILL')
     await exited
   }
@@ -545,8 +583,14 @@ export const allRunning = (engine: Engine, ids: string[]): boolean => {
  */
 export async function freezableProxy(
   targetPort: number
-): Promise<{ port: number; freeze: () => void; close: () => void }> {
+): Promise<{ port: number; freeze: () => void; restore: () => void; close: () => void }> {
   const pairs: { client: Socket; upstream: Socket }[] = []
+  const disconnect = () => {
+    for (const { client, upstream } of pairs.splice(0)) {
+      client.destroy()
+      upstream.destroy()
+    }
+  }
   let frozen = false
   const server = createServer((client) => {
     const upstream = connect(targetPort, '127.0.0.1')
@@ -572,11 +616,12 @@ export async function freezableProxy(
         client.pause()
       }
     },
+    restore: () => {
+      disconnect()
+      frozen = false
+    },
     close: () => {
-      for (const { client, upstream } of pairs) {
-        client.destroy()
-        upstream.destroy()
-      }
+      disconnect()
       server.close()
     }
   }

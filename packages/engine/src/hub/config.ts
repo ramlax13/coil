@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { HubPathPlan, IngestInfo } from '@coil/schema'
 import { AUDIO_SAMPLE_RATE } from '@coil/blocks'
 import type { HubEndpoints } from '../plan/resolve'
@@ -32,6 +33,10 @@ export interface HubSetup {
 const ANY_ADDRESS = '0.0.0.0'
 const LOOPBACK = '127.0.0.1'
 const LOCAL_ONLY = [LOOPBACK, '::1']
+
+// MediaMTX accepts this verifier for Basic, RTMP and SRT authentication. A generated
+// config must not become a cleartext copy of the vault, including after a crash.
+const verifier = (value: string) => 'sha256:' + createHash('sha256').update(value).digest('base64')
 
 /**
  * The hub's fallback on a source path, used while no publisher is attached.
@@ -76,12 +81,20 @@ export function buildHubSetup(input: HubSetupInput): HubSetup {
 
   const users: Record<string, unknown>[] = []
   const ingests: IngestInfo[] = []
+  const credential = (user: string, id: string) => {
+    const key = secrets[id]
+    if (!Object.hasOwn(secrets, id) || typeof key !== 'string' || !key)
+      throw new Error(`Secret "${id}" was not provided`)
+    if (user === 'any' || user === runtime.user) throw new Error('Reserved media hub user name')
+    return { user, pass: verifier(key), ips: [] }
+  }
   for (const p of input.paths) {
     if (!p.ingest) continue
-    const key = secrets[p.ingest.key.$secret]
-    if (key === undefined) throw new Error(`Secret "${p.ingest.key.$secret}" was not provided`)
     // `ips: []` means any address: the encoder may be another machine. The key is what guards it.
-    users.push({ user: p.nodeId, pass: key, ips: [], permissions: [{ action: 'publish', path: p.name }] })
+    users.push({
+      ...credential(p.nodeId, p.ingest.key.$secret),
+      permissions: [{ action: 'publish', path: p.name }]
+    })
     ingests.push({
       nodeId: p.nodeId,
       protocol: p.ingest.protocol,
@@ -94,14 +107,12 @@ export function buildHubSetup(input: HubSetupInput): HubSetup {
   // A receiver's credential reads one path and can do nothing else.
   for (const p of input.paths) {
     for (const s of p.serve ?? []) {
-      const key = secrets[s.key.$secret]
-      if (key === undefined) throw new Error(`Secret "${s.key.$secret}" was not provided`)
-      users.push({ user: s.nodeId, pass: key, ips: [], permissions: [{ action: 'read', path: p.name }] })
+      users.push({ ...credential(s.nodeId, s.key.$secret), permissions: [{ action: 'read', path: p.name }] })
     }
   }
   users.push({
     user: runtime.user,
-    pass: runtime.pass,
+    pass: verifier(runtime.pass),
     ips: LOCAL_ONLY,
     permissions: [{ action: 'publish' }, { action: 'read' }, { action: 'api' }]
   })
@@ -164,7 +175,7 @@ export const listenerAddress = (
   path: string,
   host: string,
   key: string
-): string => `srt://${host}:${serve.port}?streamid=read:${path}:${serve.nodeId}:${key}`
+): string => `srt://${host}:${serve.port}?streamid=read:${path}:${serve.nodeId}:${encodeURIComponent(key)}`
 
 /** What an encoder operator types in, minus the key. OBS: "Server" and "Stream Key". */
 export function ingestAddress(
@@ -176,11 +187,11 @@ export function ingestAddress(
     const slash = info.path.lastIndexOf('/')
     return {
       server: `rtmp://${host}:${info.port}/${info.path.slice(0, slash)}`,
-      streamKey: `${info.path.slice(slash + 1)}?user=${info.user}&pass=${key}`
+      streamKey: `${info.path.slice(slash + 1)}?user=${info.user}&pass=${encodeURIComponent(key)}`
     }
   }
   return {
-    server: `srt://${host}:${info.port}?streamid=publish:${info.path}:${info.user}:${key}`,
+    server: `srt://${host}:${info.port}?streamid=publish:${info.path}:${info.user}:${encodeURIComponent(key)}`,
     streamKey: ''
   }
 }

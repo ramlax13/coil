@@ -11,6 +11,8 @@ export interface IdentifiedPlan {
   pathHashes: Readonly<Record<string, string>>
   /** Identity of the hub's external listeners (addresses and ports). */
   listenerKey: string
+  /** Compare actual ingest and receiver keys without exposing them through the plan. */
+  accessHashes?: ReadonlyMap<string, string>
 }
 
 const ref = (w: WorkerPlan): WorkerRef => ({ id: w.id, kind: w.kind, label: w.label, nodeIds: w.nodeIds })
@@ -78,6 +80,9 @@ export function diffPlans(current: IdentifiedPlan | null, desired: IdentifiedPla
       )
     )
   if (current) {
+    for (const [id, hash] of desired.accessHashes ?? []) {
+      if (current.accessHashes?.has(id) && current.accessHashes.get(id) !== hash) settings.push(id)
+    }
     const servedBefore = served(current)
     const servedAfter = served(desired)
     for (const id of new Set([...servedBefore.keys(), ...servedAfter.keys()])) {
@@ -115,7 +120,8 @@ function interrupted(current: IdentifiedPlan | null, desired: IdentifiedPlan, di
   while (grew) {
     grew = false
     for (const w of desired.plan.workers) {
-      if (!w.reads || !disturbedPaths.has(w.reads)) continue
+      if (!(w.reads && disturbedPaths.has(w.reads)) && !(w.backupReads && disturbedPaths.has(w.backupReads)))
+        continue
       for (const id of w.nodeIds) {
         if (!hit.has(id)) {
           hit.add(id)

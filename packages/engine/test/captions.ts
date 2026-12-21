@@ -61,22 +61,21 @@ function escapeRbsp(payload: Buffer): Buffer {
   return Buffer.from(out)
 }
 
-/** One SEI NAL unit holding one field-1 caption byte pair and one empty field-2 pair. */
-function captionSei([first, second]: Pair): Buffer {
+/** At 30 fps each picture has both fields. At 60 fps they arrive on alternate pictures. */
+function captionSei([first, second]: Pair, fields: 'both' | 'first' | 'second'): Buffer {
+  const data = [
+    ...(fields === 'second' ? [] : [0xfc, parity(first), parity(second)]),
+    ...(fields === 'first' ? [] : [0xf9, 0x80, 0x80]) // field-two padding
+  ]
   const userData = Buffer.from([
     0xb5, // country: United States
     0x00,
     0x31, // provider: ATSC
     ...Buffer.from('GA94'),
     0x03, // cc_data follows
-    0xc2, // process_em_data, process_cc_data, cc_count = 2
+    0xc0 | (data.length / 3),
     0xff,
-    0xfc, // valid, field 1
-    parity(first),
-    parity(second),
-    0xf9, // not valid, field 2
-    0x80,
-    0x80,
+    ...data,
     0xff
   ])
   // SEI: payload type 4 (registered ITU-T T.35 user data), its size, the payload, then the stop bit.
@@ -104,7 +103,10 @@ export function addCaptions(annexB: Buffer, fps: number, textAt: (second: number
     const startsPicture = (type === 1 || type === 5) && (annexB[header + 1]! & 0x80) !== 0
     if (startsPicture) {
       if (frame % fps === 0) pending = captionPairs(textAt(frame / fps))
-      parts.push(annexB.subarray(copiedTo, i), captionSei(pending.shift() ?? NOTHING))
+      // Start the doubled-rate fixture on an empty field, as when joining a live stream.
+      const fields = fps === 60 ? (frame % 2 === 0 ? 'second' : 'first') : 'both'
+      const pair = fields === 'second' ? NOTHING : (pending.shift() ?? NOTHING)
+      parts.push(annexB.subarray(copiedTo, i), captionSei(pair, fields))
       copiedTo = i
       frame++
     }
@@ -134,10 +136,15 @@ const run = (
 export const captionAt = (second: number): string => `COIL CC ${second}`
 
 /**
- * A 640x360, 30 fps H.264 + AAC clip whose video carries CEA-608 captions: a new line every second,
+ * A 640x360 H.264 + AAC clip whose video carries CEA-608 captions: a new line every second,
  * numbered, so a test can tell that captions arrived and that they are in step.
  */
-export async function makeCaptionedClip(ffmpeg: string, dir: string, seconds = 120): Promise<string> {
+export async function makeCaptionedClip(
+  ffmpeg: string,
+  dir: string,
+  seconds = 120,
+  fps: 30 | 60 = 30
+): Promise<string> {
   const plain = join(dir, 'plain.h264')
   const captioned = join(dir, 'captioned.h264')
   // MP4, not MKV: a Matroska file made from a bare H.264 stream takes some ten seconds to start flowing
@@ -146,16 +153,16 @@ export async function makeCaptionedClip(ffmpeg: string, dir: string, seconds = 1
   const quiet = ['-hide_banner', '-loglevel', 'error', '-y']
   const encoded = await run(ffmpeg, [
     ...quiet,
-    ...['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', String(seconds)],
+    ...['-f', 'lavfi', '-i', `testsrc2=size=640x360:rate=${fps}`, '-t', String(seconds)],
     // No B-frames, so pictures are stored in the order they are shown (see the note at the top).
-    ...['-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '30', '-pix_fmt', 'yuv420p'],
+    ...['-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', String(fps), '-pix_fmt', 'yuv420p'],
     ...['-f', 'h264', plain]
   ])
   if (encoded.code !== 0) throw new Error(`could not encode the caption test clip: ${encoded.stderr}`)
-  writeFileSync(captioned, addCaptions(readFileSync(plain), 30, captionAt))
+  writeFileSync(captioned, addCaptions(readFileSync(plain), fps, captionAt))
   const muxed = await run(ffmpeg, [
     ...quiet,
-    ...['-fflags', '+genpts', '-r', '30', '-i', captioned],
+    ...['-fflags', '+genpts', '-r', String(fps), '-i', captioned],
     ...['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', String(seconds)],
     ...['-c:v', 'copy', '-c:a', 'aac', '-ac', '2', file]
   ])
@@ -175,7 +182,19 @@ export async function captionLinesOf(ffmpeg: string, file: string, seconds = 12)
   // the reader is given that.
   const plain = `${file}.captions.mkv`
   const copied = await run(ffmpeg, [
-    ...['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-t', String(seconds), '-an'],
+    ...[
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-y',
+      '-i',
+      file,
+      '-map',
+      '0:v:0',
+      '-t',
+      String(seconds),
+      '-an'
+    ],
     ...['-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', plain]
   ])
   if (copied.code !== 0) throw new Error(`could not read ${file}: ${copied.stderr}`)
@@ -183,11 +202,24 @@ export async function captionLinesOf(ffmpeg: string, file: string, seconds = 12)
   const r = await run(
     ffmpeg,
     [
-      ...['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `movie=${basename(plain)}[out0+subcc]`],
+      // This fixture puts CC1 on the first field. At 60 fps the first frame of a recording can
+      // contain only field-two padding. Auto selection then decodes the empty field forever.
+      ...[
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-data_field',
+        'first',
+        '-i',
+        `movie=${basename(plain)}[out0+subcc]`
+      ],
       ...['-map', '0:s:0', '-f', 'srt', '-']
     ],
     dirname(plain)
   )
+  if (r.code !== 0) throw new Error(`Cannot decode captions from ${basename(file)}: ${r.stderr.slice(-1500)}`)
   return r.stdout
     .split(/\r?\n/)
     .map((line) => line.replace(/<[^>]+>|\{[^}]+\}/g, '').trim())

@@ -148,7 +148,7 @@ stateDiagram-v2
 
 - **"Running" is evidence-based**: it requires `out_time` advancing in `-progress` output. The current code marks a process running after a 500 ms timer. The watchdog must test that **`out_time` advances, not that progress events arrive**. In M0, an egress blocked on a stalled destination kept emitting progress events every 0.5 s for 20 s while `out_time` stayed frozen.
 - Egress also gets `-rw_timeout 5000000` as a backstop. In M0 it made a blocked egress exit after ~16 s, not 5 s, so the 10 s watchdog remains the primary mechanism.
-- Encode workers read their input with `-use_wallclock_as_timestamps 1`. Without it, each source switch (live ↔ slate) made the encoder's fps/resample filters emit ~0.8 s of extra media in a burst, permanently adding that much latency at the platform. With it, drift per switch was ≤ 0.36 s.
+- Encoders normally read RTSP with `-use_wallclock_as_timestamps 1`. Without it, each switch between live and slate in the original RTMP test made the fps/resample filters emit ~0.8 s of extra media in a burst. Arrival timestamps kept drift per switch at ≤ 0.36 s in that test. Direct SRT and UDP contributions and their standbys instead use the common MPEG-TS clock (§14.25).
 - **Backoff**: exponential with jitter, 1 s → 30 s cap; resets after 60 s of healthy running. Egress default: retry forever (a broadcaster wants their destination back no matter what). File sources: per loop setting.
 - **Restart scope**: a worker restarts alone. If an encode worker restarts, its egress workers are *not* restarted: they're reading from the hub, which keeps them connected (with `alwaysAvailable` on stage paths too — to be verified in the spike).
 - **Progress parsing** is line-buffered (chunks can split lines) and parses `key=value` on the first `=` only.
@@ -283,7 +283,7 @@ npm workspaces, TypeScript strict, ESLint (flat config) + typescript-eslint, Pre
 | M2 | Engine core ✅ *done 2026-11-10* | Supervisor + progress/stall/backoff + shutdown/orphan reaping + CLI `coil run doc.json`; unit suite |
 | M3 | Hub + compiler + reconciler ✅ *done 2026-11-10; see §14 for what the chaos suite covers* | Blocks: file / RTMP-listen / SRT-listen / SRT-caller in; encoder stage; RTMP(S) / SRT / HLS-to-disk / record out. Integration + chaos suites pass §5.3 |
 | M4 | Desktop integration ✅ *editor done 2026-11-10 (§14.4), Electron shell 2026-11-11 (§14.8); the host API travels over loopback HTTP rather than IPC* | Engine in `utilityProcess`; per-node health; preview; logs panel; plan-diff "Apply changes"; save/load/autosave; secrets via `safeStorage`; platform presets (Twitch/YouTube/Kick) |
-| M5 | Hardening & packaging 🟡 *preflight and an unpacked packaged build exist; no diagnostics bundle, soak test, installer, bundled ffmpeg or signing* | Preflight, diagnostics bundle, soak test pass, signed installer with bundled binaries |
+| M5 | Hardening & packaging 🟡 *preflight, diagnostics, a three-output endurance harness and an unpacked build exist. Installer, FFmpeg distribution and signing are open* | Preflight, diagnostics bundle, soak test pass, signed installer with bundled binaries |
 
 ## 11. Decisions (agreed 2026-10-15)
 
@@ -434,14 +434,14 @@ Not yet automated from §5.3: encoder can't keep up → *Degraded* (unit-tested 
 
 ### 14.3 Known limitations
 
-- **Codecs.** With source-loss keep-alive on, live ingest must be H.264 + AAC (the hub's fallback tracks are declared as such). The Encoder emits H.264 or H.265 with AAC; AV1 and Opus are not offered (§13.1: AV1 needs `-strict experimental` over RTSP and is dropped by MPEG-TS). An H.265 *ingest* restreamed with no Encoder loses its video on RTMP-read outputs, because the output does not know to ask the hub for H.265 (§14.5).
+- **Codecs.** With source-loss keep-alive on, live ingest must be H.264 + AAC (the hub's fallback tracks are declared as such). The Encoder emits H.264 or H.265 with AAC; AV1 and Opus are not offered (§13.1: AV1 needs `-strict experimental` over RTSP and is dropped by MPEG-TS). A direct HEVC ingest now requests enhanced RTMP when available (§14.19). Receiver support still matters.
 - **Sources without audio** produce a stage with no audio track, which will not match the slate. Not handled yet.
 - **File inputs are copied into the hub, not transcoded.** Files whose audio is ADTS AAC in MPEG-TS hit the same muxer limit as SRT pulls did; MP4/MOV/MKV with AAC are fine. A pre-start probe of the file is the fix.
 - **A non-looping file** ends as `completed`; a pipeline with an encoder then shows the slate until stopped.
 - **B-frame ordering with wall-clock input timestamps** (§12) is still not asserted with a frame-counter source.
 - **Drift:** per-worker drift is reported, but nothing acts on it yet (§5.1 leaves the policy to M3/M4).
 - **Linux and macOS are untested locally.** CI runs the unit and integration suites on Linux; the POSIX orphan inspector (`ps`) has only parser tests.
-- **No soak test yet** (M5).
+- **Soak test** added in §14.19. Production hardware, the actual receiver chain and impaired links still need qualification.
 
 ### 14.4 M4 status (2026-11-10)
 
@@ -876,3 +876,107 @@ The first two are one mechanism.
 **Tested.** `npm run check` and `npm run test:desktop` (the built Electron app end to end). The editor looked at in the browser with the logo and favicon.
 
 **Not tested.** The icon in a signed build or an installer, because neither exists yet.
+
+### 14.19 Windows contribution and failover (2026-12-17)
+
+**What changed.** The engine follows the byte count of each real publisher on fresh hub samples. It follows the selected input through upstream encoders too, so an encoder relaying a source slate cannot make that source look healthy. A switch counts the time since packets stopped arriving even if the transport closes much later. After 1.5 seconds without packets on an attached keep-alive source, its encoder can stand down and expose its format-matched fallback during a longer switch hold. A direct copy has no such protection. Actual downstream receipt still needs a receiver.
+
+The main fault detector honours the configured black interval. FFmpeg's [blackdetect](https://ffmpeg.org/ffmpeg-filters.html#blackdetect) emits a start marker even on a 600 ms dip to black with the duration set to three seconds. A pending alarm now requires elapsed time and further decoder progress. The optional backup check adds one independent decode of the first video and audio tracks. It requires a full interval on one publisher with advancing video frames beyond the observation window. An early implementation watched only elapsed output time. Audio could qualify a frozen standby before the detector had examined enough pictures. Reconnecting, losing the decoder or losing media resets qualification. A manual hold still takes priority.
+
+**Recovery and secrets.** One owner claims a state directory before stale children are considered for cleanup. Preflight checks path types, unicast UDP bindings, listener conflicts, key and SRT argument boundaries and FFmpeg capabilities. The engine confirms hub configuration before it commits a plan. A failed patch attempts to restore the prior configuration. A known listener change or uncertain hub state can still cause a restart. A partial watched file leaves the previous run in service. MediaMTX receives [password verifiers](https://mediamtx.org/docs/features/authentication) in the generated config. The engine masks raw and encoded secrets while old and new workers overlap. Keep keys out of document URL fields. Process arguments and the engine state directory still require local access controls.
+
+**Supervision and operators.** Worker progress and switch decisions use monotonic time. The stalled-writer timeout is 9.5 seconds with a 250 ms check. Slow clients are disconnected at bounded queues. Rotation and batching keep file writes off the streaming path. Registry and log failures are visible. The desktop requests [application suspension prevention](https://www.electronjs.org/docs/latest/api/power-save-blocker) while running. The Program strip and Activity read from the last applied pipeline. The engine keeps the last 64 incidents across editor reloads and a rotating event log. The diagnostic export includes only selected fields with numeric references. Live Stop requires confirmation.
+
+**Measured on Windows.** The initial abrupt SRT loss took 12.18 s to select standby with a two-second rule. The longest UDP receive gap was 9.89 s. A repeat with the change, FFmpeg 9.1 essentials and MediaMTX v1.21.2, selected backup at 2.47 s. Measured from sender removal, the first sustained backup pictures arrived over RTMP at 3.96 s, SRT at 4.28 s and UDP at 4.08 s. The return hold measured 4.15 s. The largest UDP datagram interval was 1.81 s. With a UDP main the take measured 2.26 s and the largest datagram interval was 1.66 s. All three output workers kept their process IDs through the SRT cut. These are individual 360p29.97 loopback observations. The switch restarts the reader, so a viewer can see a gap or fallback.
+
+**Tested.** The [operator guide](../windows-contribution.md) describes the rehearsal and endurance commands. Independent decoders follow a colour patch, moving marker and tone. A second MediaMTX terminates SRT and RTMP and exposes each received path over RTMP. A UDP socket observes every transport packet, checks continuity and tracks 33-bit PCR base, PCR extension and DTS or PTS as applicable. The fixture checks service and stream IDs and audio language. See [H.222.0](https://www.itu.int/rec/T-REC-H.222.0-202308-S/en) for the underlying format. Clock steps here are stream values. Measuring PCR accuracy or jitter against a reference needs a separate analyser.
+
+The focused source-switch, alarm and caption tests passed with FFmpeg 8.0 full and 9.1 essentials. In ten failing 60 fps recordings, CC1 pairs were present even though automatic field selection produced no lines. Explicit first-field selection recovered twelve consecutive lines per clip on both builds. A generated 60 fps fixture now starts on second-field padding. Further tests exercise direct HEVC over enhanced RTMP, SRT passphrase encoding, live key rotation, partial saves and port conflicts.
+
+**Limits.** The lab does not exercise remote platforms, a lossy WAN, facility reference timing, production capture hardware, audio channel mapping beyond the tested layouts or a signed installation. A byte counter can advance on only one track. A still picture or silence may be intentional. The opt-in quality guard costs CPU and adds qualification time. Neither the activity view nor a synthetic soak establishes broadcast certification.
+
+### 14.20 Operating the reviewed pipeline (2026-12-17)
+
+**Held destinations.** The running plan omits stopped workers. A Preview edit to a held RTMP address used to produce an empty diff, leaving no Apply button. Starting the output then used the previous address. Compare held nodes in the complete document and worker plan, including incoming connections, added or removed nodes and folded filters. Ignore layout and labels. Apply records the change while the hold stays in place.
+
+**Commands and routes.** Each successful Apply, hold, release or Stop assigns an opaque plan ID. The editor sends the ID it reviewed. The engine checks queued commands when they execute. Automatic source changes and progress reports keep the ID. A different document can reuse block names, IDs and even an identical worker plan. Keep the Program strip and global Stop tied to the applied pipeline, and suppress individual controls and flowing edges until the canvas matches. Animate only a selected, available switch input. Use amber and “On backup” for a healthy take.
+
+**Tested on Windows.** Reproduced the missing settings diff, then ran a Preview edit through two loopback RTMP paths. The old path received zero bytes. The new one passed 64,000 bytes after explicit release with the same source process. Tested conflicting commands in the engine queue, host validation and switch rendering logic. In Electron, both Start controls were unavailable during an edit, Apply held the new HLS folder and explicit Start wrote its playlist. Read back the Activity download in a temporary profile and checked it for the known test markers.
+
+**Endurance diagnostics.** A failed Windows run lost the original program PID before resource sampling and aborted without its last readings. The first fault now preserves up to eight recent observations, including both source clocks, ahead of any resource query. A deliberate SRT sender cutoff produced a failed finish record identifying the missing processes. The report contains synthetic roles and measurements only.
+
+**Limits.** Plan IDs protect the editor's reviewed commands. A client that omits the optional guard still acts on the last applied plan. This is not a multi-user lock. The receiver measurements use local software decoders.
+
+### 14.21 A local desktop rehearsal and the Windows package (2026-12-17)
+
+**Built.** Load failover demo opens [the editable example](../../examples/failover-rehearsal.json) from a stopped, empty canvas. Start is explicit. It generates SMPTE colour bars at 640 × 360 with stereo tone, encodes them as the main feed and checks a moving test card as standby. A passive Stream alarm watches the selection. Frozen-picture detection is off on that alarm because the bars are intentionally still. The guided cut stops the actual Main encoder. Restore starts it again. Changes to media settings, blocks or wiring remove the guide. The guide also checks that the running pipeline has no destinations before operating the encoder.
+
+**Windows package.** With resource editing disabled, File Properties identified Coil.exe as Electron 45.3.1. Using [electron-builder's Windows signing setting](https://www.electron.build/v26/docs/api/app-builder-lib.interface.windowsconfiguration/#signexecutable) keeps this build unsigned while retaining resources. The rebuilt executable reports Coil, The Coil authors and file version 2.0.0-alpha.0. All seven icon images from 16 through 256 pixels were present. The packaged MediaMTX executable and licence matched the fetched copies by SHA-256.
+
+**Tested.** The Windows smoke test checks that loading the demo starts nothing, both audio meters are present, the selected input changes, preview pixels move on backup and the original bars return. It also runs the separate HLS and encrypted-key checks in a disposable profile. The [README screenshot](../failover-rehearsal.png) comes from this unpacked Windows build with generated media.
+
+**Limits.** This local run does not exercise a physical encoder, a hardware receiver, a signed installer or another machine. The demo switch has an alarm downstream. Use the [contribution rehearsal](../windows-contribution.md) to test a program encoder and three actual senders.
+
+### 14.22 Loss and recovery at a single destination (2026-12-18)
+
+**Built.** `npm run test:network` uses the same two tests as the integration suite. The SRT exercise inserts a loopback UDP hop on one output of the contribution graph. It requests 10–18 ms delay in each direction, drops single datagrams and pairs, then cuts the whole path for at least 15 seconds. The RTMP and UDP receivers stay connected. Assertions cover the reference colour, motion, tone, output state, worker identity, UDP continuity and timestamp order. Only the SRT decoder reconnects.
+
+**Measured.** Single Windows runs with FFmpeg 9.1 and MediaMTX v1.21.2. Drops are out of forward datagrams of at least 1,000 bytes. Retry time starts at the cut. Picture and sound time start when the path reopens and include joining the returned program. Audio is classified in 500 ms windows.
+
+| Format | Drops / eligible | Pairs | Retry | Picture | Tone | Longest UDP gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 360p29.97 | 46 / 3,361 | 6 | 5.343 s | 1.953 s | 1.954 s | 92 ms |
+| 720p59.94 | 190 / 13,431 | 26 | 5.431 s | 2.502 s | 2.491 s | 100 ms |
+| 1080p59.94 | 294 / 20,639 | 41 | 5.357 s | 2.264 s | 1.798 s | 163 ms |
+
+**Blocked RTMP receiver.** A Linux run took 20.754 seconds between pausing the relay and losing the sender PID, beyond the 20-second limit. The old check never timed the last FFmpeg advance separately. OS buffers can still accept data after a receiver stops reading. The regression test now uses an 8 Mb/s fixture, retains the 20-second limit and separately requires exit within 10 seconds of the last media advance. It checks a stall warning and fresh delivery after a single retry. On Windows the first two measurements were 10.083 / 9.670 seconds with FFmpeg 9.1 and 10.210 / 9.719 seconds with 8.0. Production timeouts are unchanged.
+
+**Limits.** A stream can remain trapped in buffers for longer at low rates. Timing this test does not establish a bound for all bitrates. The injected delays are timer requests. Off-machine round-trip time, available bandwidth, hardware-decoder behaviour, lip sync and packet loss on the input still need a facility rehearsal.
+
+### 14.23 Recording checks before taking a file live (2026-12-18)
+
+**Reproduced.** On Windows with FFmpeg 9.1 a transport-stream recording containing AAC passed the readability check. RTSP then failed to write the header, the source retried and the output stayed on fallback. A video-only file had a running source but its encoder kept failing against the two-track fallback. Even a plain text file with an MP4 extension displaced the previous source.
+
+**Built.** Preflight checks connected local recordings with a bounded FFprobe header read. The editor shows commands, changes and diagnostics from the same inspection. A successful apply keeps the checked headers for unchanged files. A rejected candidate cannot replace them. Stopping a block uses the current plan even if the drive has disappeared. Only a File input uses this inspection. No live UDP or SRT port is opened a second time.
+
+MPEG-TS is identified by contents and published to the hub over local SRT. The picture and existing audio are copied. Missing and ambiguous audio selections block the edit. With the default selection and no sound in the file, `allowSilentVideo` explicitly permits a paced 48 kHz stereo track. It defaults off and emits a warning when used. The video determines the end of a one-shot play. A checked standby still has to meet the configured sound criteria.
+
+**Tested.** Windows FFmpeg 8.0 and 9.1 played a transport stream named `recording.dat` through the encoder. The RTMP receiver saw the red reference patch and decoded 440 Hz after rejected changes to an unreadable file, a video-only file and a missing track. The applied ID and all three worker PIDs survived the refusals. An approved video-only MP4 then produced a blue patch and silent stereo samples, finished without looping and left the same output connected. In the unpacked desktop app, both Start and Preview were disabled until the silent track was approved. The warning remained visible and the displayed command included the generated track.
+
+**Limits.** Inspecting a header does not certify every packet, codec or possible decoder. Keep recordings immutable while in use and play them through the intended chain. Changing a valid source can still interrupt the picture while the encoder reconnects. Sources received live must supply the expected audio tracks.
+
+### 14.24 Keeping buffered audio intact (2026-12-19)
+
+**Reproduced.** A Windows endurance run stopped on a UDP tone change after 21 minutes 50 seconds. UDP continuity and timestamp checks stayed clean. A separate investigation found a reproducible audio defect. With FFmpeg 9.1 a steady tone had quiet intervals up to 113 ms in decoded audio on loopback. Pausing a TCP reader and then releasing every queued packet produced entire half-second windows of silence. The original incident did not retain samples, so its exact cause remains unknown.
+
+**Built.** Each audio track measures the difference between elapsed input time and elapsed sample count. The reader supplies either arrival or media timestamps (§14.25). Frames arriving in less than half their duration count as audio but do not steer the clock. The offset has to stay within 30 ms of a candidate for 90 ms before the encoder follows it. The [timestamp filter](https://ffmpeg.org/ffmpeg-filters.html#setpts_002c-asetpts) feeds a [resampler](https://ffmpeg.org/ffmpeg-resampler.html#Resampler-Options) that can correct sustained drift gradually and insert or trim samples for lasting gaps. The corrected samples receive consecutive timestamps relative to the first one.
+
+**Tested.** On Windows with FFmpeg 8.0 and 9.1 the compiled filter preserved a 440 Hz tone when packets were grouped or released after a 780 ms pause. A gradual release over 220 ms also passed. Separate fixtures preserved the duration of missing audio of 64 and 533 ms within 5 ms. A five-minute simulated clock error of ±200 ppm left less than 20 ms of duration error in either direction. A local relay held the encoder input six times for 300–780 ms without discarding data. Both versions kept the tone on all three outputs through this exercise.
+
+**Limits.** A receiver can still wait for late packets. This change cannot recover missing sound and adds a confirmation interval before correcting a step. The timing fixtures measure decoded sample continuity and total duration. Verify lip sync through every source change and the actual delivery path.
+
+### 14.25 Contribution timestamps and receiver alignment (2026-12-21)
+
+**Measured.** Audio and video can keep advancing at the same rate while staying far apart. A generated pulse on a 720p UDP input reached the local hub within 2 ms on the SRT reader, but about 195 ms apart when read over RTSP. A reference tone alone missed this error.
+
+**Built.** An encoder whose input or alternate is SRT listener, SRT caller or UDP reads the hub over SRT with one second of analysis. MPEG-TS puts both tracks on a common timeline. This applies to the RTMP standby too, so a take only redirects the path. The encoder flushes its RTSP output promptly. Keeping that publisher on TCP lets the hub release the stage and take its slate when the encoder dies. Other inputs retain the original clock policy (§5.1).
+
+**Tested.** The [marker reader](../../packages/engine/test/sync.ts) pairs the edges of a one-second picture patch and level change every three seconds. Windows FFmpeg 8.0 and 9.1 measured known offsets of −115, 0 and +155 ms within a frame plus one 10 ms sound window. The rehearsal and soak reject ambiguous, insufficient or out-of-range evidence. In the [two 720p trials](../releases/2.0.0-alpha.0.md#what-we-measured), the maximum absolute offset was 32 ms across all three paths in steady states. No sender restarted. The largest observed audio timestamp step across a cut was 1.69 s.
+
+**Limits.** The ±100 ms marker limit is a local regression threshold. The reference repeats, so whole-period slips are invisible. A short sample between cuts cannot establish continuity through the cut. Rehearse long GOPs, source changes, reconnects, real receivers, interlacing, captions and hardware encoders on the intended route.
+
+### 14.26 Unsigned Windows preview (2026-12-21)
+
+**Built.** On x64 Windows, `npm run preview:windows` builds the desktop, checks the app archive against the current output, checks runtime files against the local Electron distribution and fetched MediaMTX, and collects notices for npm packages used in the bundles. It writes an app ZIP, a Git source ZIP and SHA-256 checksums under `apps/desktop/release/preview`. A build record names the commit, components and corresponding source archive. Archives require a clean tracked checkout. No Git tag, release, installer, publisher signature or external upload is created.
+
+**Tested.** Check mode on Windows verified 76 packaged files and collected notices for 20 npm packages. The [preview guide](../windows-preview.md) is included as START-HERE.txt. To verify a candidate, extract into a fresh folder and run `node tools/desktop-smoke.mjs --exe "<folder>/Coil.exe"` from the checkout. Keep the source and checksum files alongside the download.
+
+**Limits.** The prerequisites include a compatible FFmpeg and FFprobe on PATH. The inventory covers application bundles and identifies the runtime and media hub. Review native component notices and redistribution, signing and clean-machine launch and rollback before wider distribution.
+
+### 14.27 Checking saved endurance evidence (2026-12-21)
+
+**Built.** `npm run report:soak -- --report <file.ndjson>` checks the saved run without launching FFmpeg, MediaMTX or an encoder. It expects the current run format and a minimum of 43,200 seconds by default. Checks cover the process list, limits, ordered samples, receiver counters, decoded markers and program, scheduled independent verification, duration, and a clean final record. Only the numeric measurements and a fixed status are printed. Keep the original test exit code separately.
+
+**Tested.** A Windows two-minute pilot passed with an explicit 120-second minimum and was short against the default. Earlier source-loss and tone-failure reports were rejected. A 132-sample report without a final record remained incomplete. Unit fixtures include a missing hourly verification, a wrong program number, restarts, early audio, a quiet interval, an extra finish and unexpected private text.
+
+**Limits.** The checker reads a local file of up to 64 MiB. It cannot prove the origin or completeness of unrecorded events. Historical reports without current evidence cannot produce a new pass. The exit code, exact build and a separate delivery check are still needed.

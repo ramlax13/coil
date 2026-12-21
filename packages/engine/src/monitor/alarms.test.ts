@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { compile } from '../compiler/compile'
 import { doc } from '../compiler/testing'
 import { displayArgv } from '../plan/resolve'
-import { activeAlarms, describeAlarms, parseAlarmLine } from './alarms'
+import { activeAlarms, BlackHold, describeAlarms, parseAlarmLine } from './alarms'
 import type { AlarmKind } from './alarms'
 
 describe('reading a Stream alarm’s log', () => {
@@ -67,6 +67,42 @@ describe('reading a Stream alarm’s log', () => {
     expect(describeAlarms(of('frozen', 'black', 'silent'))).toBe('Black picture · No sound')
     expect(describeAlarms(of('frozen'))).toBe('Frozen picture')
     expect(describeAlarms(of())).toBe('')
+  })
+})
+
+describe('honouring the configured black duration', () => {
+  const start = { kind: 'black', active: true } as const
+  const end = { kind: 'black', active: false } as const
+  const freeze = { kind: 'frozen', active: true } as const
+  const hold = () => new BlackHold({ blackAfterSec: 3, frozenAfterSec: 3 })
+  it('waits for continuous black and decoder progress, including when a freeze fires first', () => {
+    const filter = hold()
+    expect(filter.read(start, 50)).toBeNull()
+    expect(filter.read(freeze, 3030)).toBeNull()
+    expect(filter.advance(3049)).toBeNull()
+    expect(filter.advance(3050)).toEqual(start)
+    expect(filter.advance(3500)).toBeNull()
+    expect(filter.read(end, 3700)).toEqual(end)
+  })
+  it('cancels a short dip on return, rebuild, or exit, leaving audio events alone', () => {
+    const filter = hold()
+    filter.read(start, 0)
+    filter.read(end, 600)
+    expect(filter.advance(4000)).toBeNull()
+    filter.read(start, 5000)
+    filter.read({ reset: ['black', 'frozen'] }, 6000)
+    expect(filter.advance(8500)).toBeNull()
+    filter.read(start, 9000)
+    filter.reset()
+    expect(filter.advance(13000)).toBeNull()
+    filter.read(start, 14000)
+    filter.read({ reset: ['silent'] }, 15000)
+    expect(filter.advance(17000)).toEqual(start)
+  })
+  it('keeps an earlier independent freeze threshold', () => {
+    const filter = new BlackHold({ blackAfterSec: 10, frozenAfterSec: 2 })
+    filter.read(start, 0)
+    expect(filter.read(freeze, 2000)).toEqual(freeze)
   })
 })
 

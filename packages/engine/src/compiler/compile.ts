@@ -66,7 +66,10 @@ export function hashOf(value: unknown): string {
  * incomplete is left out of the plan with a warning, where it would otherwise be an error: a
  * destination that is not filled in yet must not keep the rest from being looked at.
  */
-export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } = {}): RunPlan {
+export function compile(
+  doc: PipelineDoc,
+  opts: { held?: ReadonlySet<string>; enhancedRtmp?: boolean; files?: PlanContext['files'] } = {}
+): RunPlan {
   const diagnostics: Diagnostic[] = []
   const error = (code: string, message: string, nodeId?: string, field?: string) =>
     diagnostics.push({
@@ -328,7 +331,14 @@ export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } =
   }
   const planBlock = (r: Resolved, ctx: Omit<PlanContext, 'nodeId' | 'settings' | 'hub'>) => {
     try {
-      const part = r.block.plan(r.config, { nodeId: r.node.id, settings: doc.settings, hub, ...ctx })
+      const part = r.block.plan(r.config, {
+        nodeId: r.node.id,
+        settings: doc.settings,
+        hub,
+        enhancedRtmp: opts.enhancedRtmp ?? true,
+        files: opts.files,
+        ...ctx
+      })
       for (const d of part.diagnostics ?? []) report({ ...d, nodeId: r.node.id })
       return part
     } catch (err) {
@@ -368,10 +378,17 @@ export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } =
     const upstreamVideoCodec =
       (parent && codecOf.get(parent)) === 'hevc' || (backup && codecOf.get(backup)) === 'hevc'
         ? 'hevc'
-        : parent && codecOf.get(parent)
+        : backup && !codecOf.has(backup)
+          ? undefined
+          : parent && codecOf.get(parent)
     const part: BlockPlan | undefined = planBlock(r, {
       self,
       upstream,
+      // Use the same local reader on both positions of a contribution switch.
+      // Only the hub path changes on a take, including a live RTMP standby.
+      contributionClock: [parent, backup].some(
+        (source) => source && ['input.udp', 'input.srtListen', 'input.srtCaller'].includes(source.node.type)
+      ),
       ...(upstreamVideoCodec ? { upstreamVideoCodec } : {}),
       upstreamAudioTracks: (parent && audioTracksOf.get(parent)) ?? 1,
       filters: (frame: Frame) =>
@@ -466,7 +483,8 @@ export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } =
         label: r.node.label ?? part.worker.label,
         ...spec,
         ...(part.worker.needs?.length ? { needs: part.worker.needs } : {}),
-        ...(part.worker.watch ? { watch: true } : {})
+        ...(part.worker.watch ? { watch: true } : {}),
+        ...(part.worker.alarmTiming ? { alarmTiming: part.worker.alarmTiming } : {})
       })
     }
   }
@@ -496,31 +514,42 @@ export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } =
       )
       continue
     }
-    const { watch, ...timing } = rule
+    const { watch, watchBackup, ...timing } = rule
     const main = pathOf(choice.main)
-    let watcher: string | undefined
-    if (watch) {
-      // The one process a switch can have: a watcher on its main source, so that a source which is
-      // connected but black, frozen or silent counts as lost. It reads main whichever source is in use.
-      const command = watchCommand(hub(main, 'rtsp', 'read'), watch)
-      const spec = { kind: 'egress' as const, argv: command.argv, restart: 'always' as const, reads: main }
-      watcher = `watch:${sw.node.id}`
+    const backup = pathOf(choice.backup)
+    // Keep checking the same physical feed after a take. These workers never follow the switch.
+    const addWatcher = (source: Resolved, settings: NonNullable<typeof watch>, standby: boolean) => {
+      const reads = pathOf(source)
+      const command = watchCommand(hub(reads, 'rtsp', 'read'), settings, standby)
+      const spec = { kind: 'egress' as const, argv: command.argv, restart: 'always' as const, reads }
+      const id = standby ? `watch:backup:${sw.node.id}` : `watch:${sw.node.id}`
+      const { blackAfterSec, frozenAfterSec } = settings
       workers.push({
-        id: watcher,
+        id,
         specHash: hashOf(spec),
         nodeIds: [sw.node.id],
-        label: `Watching ${title(choice.main)} for ${title(sw)}`,
+        label: `Watching ${title(source)} for ${title(sw)}`,
         ...spec,
         needs: command.needs,
-        watch: true
+        watch: true,
+        alarmTiming: { blackAfterSec, frozenAfterSec }
       })
+      return id
     }
     switches.push({
       nodeId: sw.node.id,
       main,
-      backup: pathOf(choice.backup),
+      backup,
       ...timing,
-      ...(watcher ? { watcher } : {})
+      ...(watch ? { watcher: addWatcher(choice.main, watch, false) } : {}),
+      ...(watchBackup
+        ? {
+            standby: {
+              watcher: addWatcher(choice.backup, watchBackup, true),
+              checkSec: watchBackup.blackAfterSec
+            }
+          }
+        : {})
     })
   }
 
@@ -531,6 +560,15 @@ export function compile(doc: PipelineDoc, opts: { held?: ReadonlySet<string> } =
       ...(p.ingest?.protocol === protocol ? [{ nodeId: p.nodeId, ...p.ingest }] : []),
       ...(p.serve ?? []).filter((s) => s.protocol === protocol)
     ])
+    for (const l of listeners) {
+      if (l.nodeId === 'any' || l.nodeId === 'engine') {
+        error(
+          'ingest.reservedUser',
+          'Use a different block ID. The media hub reserves "any" and "engine".',
+          l.nodeId
+        )
+      }
+    }
     const first = listeners[0]
     for (const l of listeners.slice(1)) {
       if (l.port !== first!.port || l.exposure !== first!.exposure) {

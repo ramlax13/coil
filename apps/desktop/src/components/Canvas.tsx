@@ -10,8 +10,10 @@ import type { Edge } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { DragEvent } from 'react'
 import { canConnect } from '../model/doc'
+import { appliedCanvas, routeClass } from '../model/routing'
 import { useStore } from '../store'
 import { BlockNode } from './BlockNode'
+import { EmptyCanvas } from './Rehearsal'
 
 const nodeTypes = { block: BlockNode }
 export const DRAG_TYPE = 'application/x-coil-block'
@@ -19,7 +21,7 @@ export const DRAG_TYPE = 'application/x-coil-block'
 export function Canvas() {
   const nodes = useStore((s) => s.nodes)
   const edges = useStore((s) => s.edges)
-  const health = useStore((s) => s.snapshot?.nodes)
+  const health = useStore((s) => (appliedCanvas(s) ? s.snapshot?.nodes : undefined))
   const onNodesChange = useStore((s) => s.onNodesChange)
   const onEdgesChange = useStore((s) => s.onEdgesChange)
   const onConnect = useStore((s) => s.onConnect)
@@ -45,8 +47,8 @@ export function Canvas() {
   const shownEdges = useMemo<Edge[]>(
     () =>
       edges.map((e) => {
-        const live = health?.[e.source]?.state === 'running' && health[e.target]?.state === 'running'
-        return live ? { ...e, className: 'live' } : e
+        const className = health && routeClass(e, health)
+        return className ? { ...e, className } : e
       }),
     [edges, health]
   )
@@ -90,17 +92,7 @@ export function Canvas() {
     >
       <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#1e293b" />
       <Controls showInteractive={false} />
-      {nodes.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="max-w-sm text-center text-slate-500">
-            <div className="text-lg font-medium text-slate-300">Start with an input</div>
-            <p className="mt-2 text-sm">
-              Add blocks from the left, then connect them left to right: an input, optionally an encoder, and
-              one or more outputs.
-            </p>
-          </div>
-        </div>
-      )}
+      {nodes.length === 0 && <EmptyCanvas />}
     </ReactFlow>
   )
 }

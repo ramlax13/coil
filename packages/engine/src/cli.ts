@@ -57,11 +57,17 @@ const out = (line: string) => process.stdout.write(line + '\n')
 const stamp = () => new Date().toTimeString().slice(0, 8)
 
 function readJson(file: string, what: string): unknown {
+  let text: string
   try {
-    return JSON.parse(readFileSync(resolve(file), 'utf8')) as unknown
+    text = readFileSync(resolve(file), 'utf8')
   } catch (err) {
-    process.stderr.write(`Cannot read ${what} ${file}: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(2)
+    throw new Error(`Cannot read ${what} ${file} (${(err as NodeJS.ErrnoException).code ?? 'I/O error'})`)
+  }
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, '')) as unknown
+  } catch {
+    // JSON.parse errors can quote the file, including the contents of a secrets file.
+    throw new Error(`Cannot read ${what} ${file} (invalid JSON)`)
   }
 }
 
@@ -175,8 +181,13 @@ async function run(docPath: string): Promise<void> {
   process.on('SIGINT', () => void shutdown(0))
   process.on('SIGTERM', () => void shutdown(0))
 
-  if (!(await apply())) {
-    await engine.shutdown()
+  let started = false
+  try {
+    started = await apply()
+  } finally {
+    if (!started) await engine.shutdown()
+  }
+  if (!started) {
     process.exit(1)
   }
 
@@ -195,10 +206,37 @@ async function run(docPath: string): Promise<void> {
   }
 
   if (flags.watch) {
+    // A save can temporarily truncate or replace the watched file. Never let an unreadable edit
+    // take down the last good show. Collapse edits made while a previous apply is still settling.
+    let applying = false
+    let pending = false
+    const reload = async () => {
+      if (applying) {
+        pending = true
+        return
+      }
+      applying = true
+      try {
+        do {
+          pending = false
+          if (stopping) break
+          if (!flags.json) out(`[${stamp()}] pipeline file changed, applying…`)
+          try {
+            if (await apply()) continue
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Could not read pipeline'
+            if (!flags.json) process.stderr.write(`${message}\n`)
+          }
+          const message = 'Pipeline update failed. Check the file and save it again.'
+          if (flags.json) out(JSON.stringify({ type: 'alert', at: Date.now(), severity: 'error', message }))
+          else out(`[${stamp()}] ERROR: ${message}`)
+        } while (pending)
+      } finally {
+        applying = false
+      }
+    }
     watchFile(resolve(docPath), { interval: 500 }, () => {
-      if (stopping) return
-      if (!flags.json) out(`[${stamp()}] pipeline file changed, applying…`)
-      void apply()
+      if (!stopping) void reload()
     })
   }
   if (flags.duration) setTimeout(() => void shutdown(0), Number(flags.duration) * 1000)
@@ -218,6 +256,7 @@ function openInBrowser(url: string): void {
 async function serve(): Promise<void> {
   const stateDir = flags['state-dir'] ? resolve(flags['state-dir']) : defaultStateDir()
   const engine = new Engine({ stateDir })
+  await engine.init()
   const host = new HostService({
     engine,
     secrets: new MemorySecretStore(loadSecrets()),
@@ -310,4 +349,7 @@ async function main(): Promise<void> {
   process.exit(2)
 }
 
-void main()
+main().catch((err: unknown) => {
+  process.stderr.write(`${err instanceof Error ? err.message : 'Could not run Coil'}\n`)
+  process.exitCode = 2
+})

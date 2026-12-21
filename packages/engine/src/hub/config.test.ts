@@ -60,12 +60,15 @@ describe('buildHubSetup', () => {
     // The ingest key can publish to its own path from anywhere, and can do nothing else.
     expect(ingest).toEqual({
       user: 'obs',
-      pass: 'ingest-secret',
+      pass: expect.stringMatching(/^sha256:/) as unknown,
       ips: [],
       permissions: [{ action: 'publish', path: 'src/obs' }]
     })
     // The internal credential is powerful, so it only works from this machine.
     expect(internal!.ips).toEqual(['127.0.0.1', '::1'])
+    expect(internal!.pass).toMatch(/^sha256:/)
+    expect(JSON.stringify(users)).not.toContain(runtime.pass)
+    expect(JSON.stringify(users)).not.toContain(secrets.obs_key)
     expect(internal!.permissions.map((p) => p.action)).toEqual(['publish', 'read', 'api'])
   })
 
@@ -88,6 +91,29 @@ describe('buildHubSetup', () => {
     expect(() => buildHubSetup({ paths: pipeline().hubPaths, runtime, secrets: {}, slateFiles: {} })).toThrow(
       /obs_key/
     )
+  })
+
+  it('rejects reserved listener ids and inherited or empty key values', () => {
+    for (const id of ['any', 'engine']) {
+      const plan = compile(
+        doc(
+          [
+            { id, type: 'input.rtmpListen', config: { streamKey: { $secret: 'x' } } },
+            { id: 'dest', type: 'output.udp', config: { host: '127.0.0.1' } }
+          ],
+          [id + '>dest']
+        )
+      )
+      expect(plan.diagnostics).toContainEqual(
+        expect.objectContaining({ code: 'ingest.reservedUser', nodeId: id })
+      )
+    }
+    for (const id of ['constructor', 'obs_key']) {
+      const paths = pipeline({ streamKey: { $secret: id } }).hubPaths
+      expect(() => buildHubSetup({ paths, runtime, secrets: { obs_key: '' }, slateFiles: {} })).toThrow(
+        /not provided/
+      )
+    }
   })
 
   it('reports where encoders should connect, without the key', () => {

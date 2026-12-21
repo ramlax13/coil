@@ -123,4 +123,19 @@ describe('SRT for receivers, end to end', () => {
     // And it cannot publish.
     expect(await receive(url.replace('streamid=read', 'streamid=publish'))).toEqual([])
   })
+
+  it('shows the on-air key until a new key is applied, and invalidates the old address', async () => {
+    const first = await callHost(host, 'listener.address', { nodeId: 'feed' })
+    const rotated = { feed: 'standby+key&rotation%' }
+    await callHost(host, 'secrets.set', { id: 'feed', value: rotated.feed })
+    expect(engine.plan(doc(true), rotated).diff?.settings).toEqual(['feed'])
+    expect(await callHost(host, 'listener.address', { nodeId: 'feed' })).toEqual(first)
+    const before = engine.getSnapshot().workers.map((w) => w.pid)
+    expect((await callHost(host, 'engine.apply', { doc: doc(true) })).ok).toBe(true)
+    const second = await callHost(host, 'listener.address', { nodeId: 'feed' })
+    expect(second?.url).toContain(encodeURIComponent(rotated.feed))
+    expect(await receive(second!.url)).toEqual(['audio', 'video,426'])
+    expect(await receive(first!.url)).toEqual([])
+    expect(engine.getSnapshot().workers.map((w) => w.pid)).toEqual(before)
+  })
 })

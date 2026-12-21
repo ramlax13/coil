@@ -21,6 +21,10 @@
     "format:check": "prettier --check .",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:network": "vitest run --project integration network.itest.ts stall.itest.ts",
+    "test:soak": "tsx packages/engine/test/soak.ts",
+    "report:soak": "tsx packages/engine/test/report-soak.ts",
+    "demo:contribution": "tsx packages/engine/test/rehearse.ts",
     "check": "npm run typecheck && npm run lint && npm run test",
     "dev": "node tools/dev.mjs",
     "build": "npm run build -w @coil/desktop",
@@ -28,7 +32,9 @@
     "build:desktop": "npm run build:desktop -w @coil/desktop",
     "desktop": "npm run build:desktop && npm run start -w @coil/desktop",
     "package": "npm run build:desktop && npm run package -w @coil/desktop",
-    "test:desktop": "npm run build:desktop && node tools/desktop-smoke.mjs"
+    "preview:windows": "node tools/windows-preview.mjs",
+    "test:desktop": "npm run build:desktop && node tools/desktop-smoke.mjs",
+    "test:package:windows": "npm run package && node tools/desktop-smoke.mjs --exe apps/desktop/release/win-unpacked/Coil.exe"
   },
   "license": "AGPL-3.0-only",
   "repository": {
@@ -36,6 +42,7 @@
     "url": "git+https://github.com/ramlax13/coil.git"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@eslint/js": "^9.17.0",
     "@types/node": "^20.17.0",
     "eslint": "^9.17.0",

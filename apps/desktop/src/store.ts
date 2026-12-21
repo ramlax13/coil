@@ -16,6 +16,7 @@ import { getBlock } from '@coil/blocks'
 import { canConnect, emptyDoc, fromDoc, labelsOf, newNode, switchHandleFor, toDoc } from './model/doc'
 import type { DocMeta, EditorDoc, FlowNode } from './model/doc'
 import { appendHistory } from './model/health'
+import { appliedCanvas, reviewedPlan } from './model/routing'
 import type { History } from './model/health'
 
 export interface Toast {
@@ -66,7 +67,7 @@ interface State {
   apply: (outputs?: 'hold') => Promise<void>
   /** Start or stop single encoders and outputs of the running pipeline; `allOutputs` ends a hold. */
   setRunning: (change: { on?: string[]; off?: string[]; allOutputs?: boolean }) => Promise<void>
-  stop: () => Promise<void>
+  stop: (expectedPlanId: string) => Promise<void>
   restartWorker: (workerId: string) => Promise<void>
   loadLogs: (workerId: string) => Promise<void>
   setSecret: (id: string, value: string) => Promise<void>
@@ -94,32 +95,50 @@ export const useStore = create<State>((set, get) => {
   const fail = (what: string) => (err: unknown) =>
     get().toast('error', `${what}: ${err instanceof Error ? err.message : String(err)}`)
 
-  /** Ask the host what the canvas would do, without doing it. */
+  // A slower preflight (hardware, ports or capture devices) must not overwrite the newest edit.
+  let planGeneration = 0
+  const invalidate = () => {
+    ++planGeneration
+    set({ plan: null })
+  }
   const replan = async () => {
+    const generation = ++planGeneration
+    set({ plan: null })
     try {
-      set({ plan: await client.call('engine.plan', { doc: currentDoc() }) })
+      const plan = await client.call('engine.plan', { doc: currentDoc() })
+      if (generation === planGeneration) set({ plan })
     } catch (err) {
-      fail('Could not check the pipeline')(err)
+      if (generation === planGeneration) fail('Could not check the pipeline')(err)
     }
   }
 
   /** The canvas changed: autosave and re-check, once the user pauses. */
-  const docChanged = () => {
+  const docChanged = (mediaChanged = true) => {
+    if (mediaChanged) invalidate()
     clearTimeout(saveTimer)
     saveTimer = setTimeout(() => {
       const doc = currentDoc()
       client.call('doc.save', { doc }).catch(fail('Could not save the pipeline'))
-      // A running engine names blocks in its messages; keep it current without an Apply.
-      if ((get().snapshot?.status ?? 'idle') !== 'idle')
-        client.call('engine.rename', { names: labelsOf(get().nodes) }).catch(() => {})
-      void replan()
+      // Never give the running pipeline labels from a different document with reused IDs.
+      if (appliedCanvas(get()))
+        client
+          .call('engine.rename', { names: labelsOf(get().nodes), expectedPlanId: get().snapshot?.planId })
+          .catch(() => {})
+      // A layout edit can follow a media edit within one debounce period.
+      if (mediaChanged || !get().plan) void replan()
     }, SAVE_DELAY_MS)
   }
 
+  let connectionGeneration = 0
   const load = async () => {
+    const generation = ++connectionGeneration
+    const before = get().snapshot
     const state = await client.call('state.get', {})
+    if (generation !== connectionGeneration) return
+    const latest = get().snapshot
+    const newer = latest !== null && latest !== before && latest.revision > state.snapshot.revision
     const patch: Partial<State> = {
-      snapshot: state.snapshot,
+      snapshot: newer ? latest : state.snapshot,
       secretIds: state.secretIds,
       secretsPersist: state.secretsPersist,
       connected: true
@@ -139,10 +158,16 @@ export const useStore = create<State>((set, get) => {
       case 'snapshot':
         // Snapshots can arrive out of order across a reconnect; never go backwards.
         if (event.snapshot.revision >= (get().snapshot?.revision ?? 0)) {
+          const previous = get().snapshot
+          const changed = previous?.planId !== event.snapshot.planId
+          const different = previous?.docId !== event.snapshot.docId
           set({
             snapshot: event.snapshot,
-            history: appendHistory(get().history, event.snapshot, Date.now())
+            history: appendHistory(different ? {} : get().history, event.snapshot, Date.now()),
+            ...(different ? { logs: {} } : {})
           })
+          // Another window can apply a pipeline between preflight and a click.
+          if (changed && get().connected && get().loaded && !get().busy) void replan()
         }
         break
       case 'log': {
@@ -183,10 +208,21 @@ export const useStore = create<State>((set, get) => {
       client = createHttpClient(takeToken())
       const stopWatching = watchToken()
       const unsubscribe = client.subscribe(onEvent, (connected) => {
-        if (connected) load().catch(() => set({ connected: false }))
-        else set({ connected: false })
+        if (connected) {
+          const request = load()
+          const generation = connectionGeneration
+          request.catch(() => {
+            if (generation === connectionGeneration) set({ connected: false })
+          })
+        } else {
+          connectionGeneration++
+          invalidate()
+          set({ connected: false })
+        }
       })
       return () => {
+        connectionGeneration++
+        planGeneration++
         stopWatching()
         unsubscribe()
       }
@@ -219,7 +255,7 @@ export const useStore = create<State>((set, get) => {
           return { ...n, data: label === '' ? data : { ...data, label } }
         })
       })
-      docChanged()
+      docChanged(false)
     },
 
     removeNode(nodeId) {
@@ -240,7 +276,8 @@ export const useStore = create<State>((set, get) => {
       const selected = nodes.filter((n) => n.selected)
       set({ nodes, selectedId: selected.length === 1 ? selected[0]!.id : null })
       // Selection and measurement changes are not edits to the document.
-      if (changes.some((c) => c.type === 'remove' || (c.type === 'position' && !c.dragging))) docChanged()
+      if (changes.some((c) => c.type === 'remove')) docChanged()
+      else if (changes.some((c) => c.type === 'position' && !c.dragging)) docChanged(false)
     },
 
     onEdgesChange(changes) {
@@ -263,7 +300,7 @@ export const useStore = create<State>((set, get) => {
 
     setMeta(patch) {
       set({ meta: { ...get().meta, ...patch } })
-      docChanged()
+      docChanged(patch.settings !== undefined)
     },
 
     replaceDoc(doc) {
@@ -272,9 +309,13 @@ export const useStore = create<State>((set, get) => {
     },
 
     async apply(outputs) {
+      if (!reviewedPlan(get()) || get().busy) return
+      const expectedPlanId = get().plan?.planId
+      invalidate()
       set({ busy: 'applying' })
       try {
         const result = await client.call('engine.apply', {
+          expectedPlanId,
           doc: currentDoc(),
           ...(outputs ? { outputs } : {})
         })
@@ -291,9 +332,13 @@ export const useStore = create<State>((set, get) => {
     },
 
     async setRunning(change) {
+      if (!appliedCanvas(get()) || get().busy) return
       set({ busy: 'switching' })
       try {
-        const result = await client.call('engine.setRunning', change)
+        const result = await client.call('engine.setRunning', {
+          ...change,
+          expectedPlanId: get().snapshot?.planId
+        })
         if (!result.ok) {
           const first = result.diagnostics.find((d) => d.severity === 'error')
           get().toast('error', first ? first.message : 'That could not be done')
@@ -311,10 +356,11 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    async stop() {
+    async stop(expectedPlanId) {
+      if (!get().connected || get().busy) return
       set({ busy: 'stopping' })
       try {
-        await client.call('engine.stop', {})
+        await client.call('engine.stop', { expectedPlanId })
       } catch (err) {
         fail('Could not stop the pipeline')(err)
       } finally {
@@ -324,7 +370,12 @@ export const useStore = create<State>((set, get) => {
     },
 
     async restartWorker(workerId) {
-      await client.call('engine.restartWorker', { id: workerId }).catch(fail('Could not restart'))
+      if (!appliedCanvas(get()) || get().busy) return
+      const ok = await client
+        .call('engine.restartWorker', { id: workerId, expectedPlanId: get().snapshot?.planId })
+        .catch(fail('Could not restart'))
+      if (ok === false)
+        get().toast('warning', 'The worker changed. Check the running pipeline before restarting.')
     },
 
     async loadLogs(workerId) {

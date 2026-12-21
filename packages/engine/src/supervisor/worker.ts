@@ -26,7 +26,8 @@ export interface WorkerTimings {
 
 export const DEFAULT_TIMINGS: WorkerTimings = {
   startTimeoutMs: 15_000,
-  stallTimeoutMs: 10_000,
+  // Leave headroom for the watchdog tick and scheduling within the 10 s detection target.
+  stallTimeoutMs: 9500,
   degradedAfterMs: 30_000,
   degradedSpeed: 0.95,
   stopGraceMs: 5_000,
@@ -34,7 +35,7 @@ export const DEFAULT_TIMINGS: WorkerTimings = {
   backoffBaseMs: 1_000,
   backoffCapMs: 30_000,
   backoffJitter: 0.2,
-  watchdogIntervalMs: 1_000,
+  watchdogIntervalMs: 250,
   speedWindowMs: 5_000
 }
 
@@ -67,6 +68,10 @@ export interface WorkerOptions {
   timings?: Partial<WorkerTimings>
   random?: () => number
   onChange?: (snapshot: WorkerSnapshot) => void
+  /** A new media timestamp, distinct from a heartbeat with no progress. */
+  onAdvance?: (now: number) => void
+  /** Scrub a failure before keeping it in a snapshot, including spawn errors. */
+  redact?: (line: string) => string
   onLog?: (stream: 'stdout' | 'stderr', line: string) => void
   onSpawn?: (pid: number) => void
   onExit?: (pid: number | undefined, exit: ExitInfo) => void
@@ -93,6 +98,9 @@ export class Worker {
   private waitingFor: string | undefined
   private nextRetryAt: number | undefined
   private runningSince: number | undefined
+  // Only timestamps shown to the operator use civil time. A system clock correction during a
+  // show must not kill a healthy encoder, suppress the watchdog or change its backoff.
+  private healthySince: number | undefined
   private lastExit: ExitInfo | undefined
   private lastStderr: string | undefined
   private killReason: KillReason | undefined
@@ -179,17 +187,19 @@ export class Worker {
       this.setState('stopped')
       return Promise.resolve()
     }
+    // A hard kill can synchronously notify us that the child is gone. Subscribe first.
+    const done = new Promise<void>((resolve) => this.stopWaiters.push(resolve))
     if (this.state !== 'stopping') {
       this.clearRunTimers()
       this.setState('stopping')
       if (this.opts.quitInput !== undefined) {
-        child.writeStdin(this.opts.quitInput)
         this.stopTimer = setTimeout(() => child.kill(), this.t.stopGraceMs)
+        child.writeStdin(this.opts.quitInput)
       } else {
         child.kill()
       }
     }
-    return new Promise((resolve) => this.stopWaiters.push(resolve))
+    return done
   }
 
   snapshot(): WorkerSnapshot {
@@ -207,7 +217,11 @@ export class Worker {
     if (this.nextRetryAt !== undefined) s.nextRetryAt = this.nextRetryAt
     if (this.state === 'waiting' && this.waitingFor !== undefined) s.waitingFor = this.waitingFor
     if (this.lastExit) s.lastExit = this.lastExit
-    if (this.stats) s.stats = this.stats
+    if (this.stats)
+      s.stats = {
+        ...this.stats,
+        progressAgeMs: Math.max(0, Math.floor(performance.now() - this.lastChangeAt))
+      }
     return s
   }
 
@@ -231,7 +245,7 @@ export class Worker {
 
   private spawnChild(): void {
     this.lastOutTimeUs = null
-    this.lastChangeAt = Date.now()
+    this.lastChangeAt = performance.now()
     this.firstOutTimeUs = undefined
     this.firstChangeAt = undefined
     this.samples = []
@@ -262,7 +276,7 @@ export class Worker {
     const current = () => generation === this.generation && this.child === child
     const stderr = new LineSplitter((line) => {
       if (!current()) return
-      this.lastStderr = reasonLine(this.lastStderr, line)
+      this.lastStderr = reasonLine(this.lastStderr, this.opts.redact?.(line) ?? line)
       this.opts.onLog?.('stderr', line)
     })
     child.onStderr((chunk) => stderr.push(chunk))
@@ -292,12 +306,13 @@ export class Worker {
   private becomeRunning(): void {
     clearTimeout(this.startTimer)
     this.runningSince = Date.now()
-    this.lastChangeAt = this.runningSince
+    this.healthySince = performance.now()
+    this.lastChangeAt = this.healthySince
     this.setState('running')
   }
 
   private onProgress(record: ProgressRecord): void {
-    const now = Date.now()
+    const now = performance.now()
     // Evidence of life is output time *changing*. Progress blocks keep arriving
     // from a process that is blocked on a dead destination; its out_time does not move.
     if (record.outTimeUs !== null && record.outTimeUs !== this.lastOutTimeUs) {
@@ -311,6 +326,7 @@ export class Worker {
           this.firstOutTimeUs = record.outTimeUs
         }
         if (this.state === 'starting') this.becomeRunning()
+        this.opts.onAdvance?.(now)
       }
     }
     if (record.outTimeUs !== null) {
@@ -320,6 +336,7 @@ export class Worker {
 
     const stats: WorkerStats = { outTimeMs: Math.round((record.outTimeUs ?? this.lastOutTimeUs ?? 0) / 1000) }
     if (record.fps !== undefined) stats.fps = record.fps
+    if (record.videoFrames !== undefined) stats.videoFrames = record.videoFrames
     if (record.bitrateKbps !== undefined) stats.bitrateKbps = record.bitrateKbps
     if (record.dropFrames !== undefined) stats.dropFrames = record.dropFrames
     if (record.dupFrames !== undefined) stats.dupFrames = record.dupFrames
@@ -351,7 +368,7 @@ export class Worker {
   private checkHealth(): void {
     if (this.opts.health !== 'progress') return
     if (this.state !== 'running' && this.state !== 'degraded') return
-    if (Date.now() - this.lastChangeAt > this.t.stallTimeoutMs) this.kill('stalled')
+    if (performance.now() - this.lastChangeAt > this.t.stallTimeoutMs) this.kill('stalled')
   }
 
   private kill(reason: KillReason): void {
@@ -380,10 +397,12 @@ export class Worker {
       reason: stopping ? 'stopped' : (reason ?? this.killReason ?? 'exited')
     }
     const text = message ?? this.lastStderr
-    if (text !== undefined) exit.message = text
+    if (text !== undefined) exit.message = this.opts.redact?.(text) ?? text
     this.lastExit = exit
     this.killReason = undefined
-    const healthyRun = this.runningSince !== undefined && now - this.runningSince >= this.t.healthyResetMs
+    const healthyRun =
+      this.healthySince !== undefined && performance.now() - this.healthySince >= this.t.healthyResetMs
+    this.healthySince = undefined
     this.runningSince = undefined
     this.stats = undefined
     this.opts.onExit?.(pid, exit)

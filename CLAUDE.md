@@ -29,6 +29,20 @@ milestones.
 - **Latest:** Preview (start with outputs held), starting and stopping one encoder or output, and a name
   for every block (§14.17).
 - **And:** the logo, the app icon and the brand guide (§14.18, `docs/brand.md`).
+- **Live operation (§14.19)** covers source flow and standby checks, transactional preflight,
+  sender health, operator diagnostics and the Windows contribution and endurance labs.
+- **Operator actions (§14.20).** Compare the full settings of held blocks. A worker missing from
+  the live diff can still send to the old address on Start. Check the reviewed plan ID inside the
+  engine queue. Stats, a block ID or a document ID alone cannot identify the reviewed plan.
+- **Desktop rehearsal (§14.21).** Offer the guided cut only for the unchanged synthetic graph
+  with its single passive alarm. The packaged Windows smoke test also checks metadata, the icon
+  and the fetched MediaMTX files before opening the app.
+- **Network tests (§14.22).** A paused TCP receiver and a frozen FFmpeg clock are two distinct
+  events. Measure both. After a destination outage, prove the receiver gets new media and keep
+  decoders on unaffected paths connected throughout the exercise.
+- **Recording preflight (§14.23).** Use `reviewPlan` for the editor's commands and diff so they reflect
+  the same file headers as the warnings. Only publish new file information after reconciliation.
+  Never substitute silence for an explicit missing track or require a source probe to stop a worker.
 - **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
   ffmpeg, code signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,
@@ -103,7 +117,11 @@ These come from measured failures (design §13). Do not "simplify" them away.
   The one exception is a stage whose encoder asked for `preRoll` (_Send the fallback before the source
   arrives_): its readers may start on the slate, because showing it is the point.
 - **A stage's slate must match the stage's exact output format**, or platforms see a format change mid-stream.
-- **Encode workers use `-use_wallclock_as_timestamps 1`** on their input.
+- **Keep both sides of a contribution switch on the same clock** (§14.25). With an SRT or
+  UDP input on either side the encoder reads local MPEG-TS over SRT. Other encoders read RTSP
+  over TCP with arrival timestamps. Keep the stage publisher on RTSP so its slate can take
+  over promptly. Test buffered audio, actual gaps and signed alignment with
+  `npm run test:integration -- audio-clock.itest.ts sync.itest.ts` and `npm run demo:contribution`.
 - **A filter block has no process and no hub path.** It returns a `filter` step; the compiler hands every
   filter between a hub stream and an encoder to that encoder, which runs them in one ffmpeg. Never give a
   filter its own worker: each extra encode costs quality, CPU and latency.
@@ -227,6 +245,8 @@ the definition.
 ```bash
 npm run check              # typecheck + lint + unit tests (fast, no binaries)
 npm run test:integration   # real hub + real ffmpeg (~9 min; needs fetch-binaries and ffmpeg)
+npm run demo:contribution  # measure a synthetic main loss and return at all three receivers
+npm run test:soak          # 12 hours by default, see docs/windows-contribution.md
 npm run engine -- plan examples/file-to-hls.json
 npm run engine -- run <pipeline.json> --verbose
 npm run format             # prettier
@@ -235,6 +255,7 @@ npm run app                # build the editor, start the engine, open the editor
 npm run desktop            # build the Electron app and open it
 npm run test:desktop       # build it, then drive the real app end to end (window, keys, pipeline, quit)
 npm run package            # unpacked app in apps/desktop/release (no installer)
+npm run preview:windows    # committed x64 build, corresponding source ZIP and checksums
 npm run brand              # redraw the logo and icons from tools/brand.mjs
 ```
 
@@ -267,6 +288,16 @@ Run a single integration file with `npx vitest run --project integration package
 - Refused localhost connections take about 2 seconds to fail on Windows. Tests wait on state, not on the clock.
 - Windows refuses to replace a file another program holds open, and can refuse an open while one is being replaced.
   ffmpeg rewrites an HLS playlist that way, so a test never reads the live one: use `copyOfHls`.
+- The CC1 test signal writes field one. At 60 fps a recording can start with field-two padding. Select
+  `-data_field first` when decoding this fixture or ffmpeg can follow the empty field for the entire run.
+- A publisher can remain attached for many seconds after its last packet. Use monotonic time and
+  counters from fresh hub polls. Test the picture and sound at the receivers during a cut.
+- `lavfi.black_start` marks even a single black frame. Keep the black hold in the engine. A standby
+  detector also needs advancing video on the current publisher before it can approve a take.
+- Keep diagnostics on an allowlist. Never serialize a whole snapshot, URL, log tail or process argument
+  list into the operator's shareable report.
+- Keep measurement helpers and offline report checks usable without FFmpeg or MediaMTX. Only
+  integration tests and live rehearsals should import the binary-checking test harness.
 - After an interrupted test run, check for strays: `tasklist | grep -i -E "ffmpeg|mediamtx"`.
 
 ## Testing expectations

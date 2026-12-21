@@ -52,7 +52,8 @@ export function resolveArgv(args: readonly Arg[], ctx: ResolveContext): Resolved
     if (typeof p === 'string') return [p, p]
     if ('secret' in p) {
       const value = ctx.secrets[p.secret]
-      if (value === undefined) throw new Error(`Secret "${p.secret}" was not provided`)
+      if (!Object.hasOwn(ctx.secrets, p.secret) || typeof value !== 'string' || !value)
+        throw new Error(`Secret "${p.secret}" was not provided`)
       return [p.encode === 'uri' ? encodeURIComponent(value) : value, REDACTED]
     }
     const { proto, mode } = p.hub
@@ -121,9 +122,13 @@ export function secretsUsedByPlan(plan: RunPlan): Map<string, string[]> {
 export class Redactor {
   private values: string[] = []
 
-  /** Replace the set of values to mask. Very short values are skipped: masking "1" would shred the logs. */
+  /** No minimum length. Even a short password must not appear in a log or error. */
   setSecrets(values: Iterable<string>): void {
-    this.values = [...new Set(values)].filter((v) => v.length >= 4).sort((a, b) => b.length - a.length)
+    this.values = [...new Set(values)].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)
+  }
+
+  setCredentials(values: string[]): void {
+    this.setSecrets([...values, ...values.map((value) => encodeURIComponent(Buffer.from(value).toString()))])
   }
 
   redact(text: string): string {

@@ -1,6 +1,6 @@
 # Handoff: where Coil stands
 
-Last updated 2026-12-15. Start here if you are picking this project up. This page holds what the other documents
+Last updated 2026-12-21. Start here if you are picking this project up. This page holds what the other documents
 do not: the current state in one place, what has and has not been proven, the decisions that are waiting, and how
 work has been done so far. Keep it current: when one of these facts changes, change it here in the same commit.
 
@@ -12,9 +12,28 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **Built and tested:** the engine, 32 block types, the visual editor, live preview and alarms, Preview before
   sending and per-block start and stop, and an Electron
   desktop app that runs from source or as an unpacked folder.
-- **Not built:** an installer, a bundled ffmpeg, code signing, a long-running (soak) test. Until the
-  first two exist, running the app needs Node.js and an ffmpeg on PATH.
-- Developed and tested on **Windows 11 only**.
+- **Windows contribution** now includes flow-based switching, an optional standby quality check,
+  receiver tests, a repeatable soak harness and an operator activity view. The editor requires Apply
+  after changes to a held destination. Engine commands from the editor carry a plan ID (design §14.20).
+  Use **Load failover demo** on an empty canvas or start with
+  [the rehearsal guide](windows-contribution.md).
+- **File inputs** use FFprobe for connected recordings before Start and Apply. MPEG-TS with AAC
+  travels to the hub over SRT. Video-only recordings require an explicit silent stereo choice.
+  A failed header or track check preserves the running program (§14.23).
+- **Encoder audio** uses the sample count between confirmed timing changes. The timing tests
+  cover buffered arrivals, missing samples and clocks running fast or slow (§14.24). The network and
+  endurance tests also measure short holes in the decoded reference tone on each receiver.
+  SRT and UDP contributions preserve the media clock. Both sides of the switch use the same reader.
+  The rehearsal and long run measure signed audio offsets in decoded media (§14.25).
+- **Windows preview** builds with `npm run preview:windows` on a clean x64 checkout after setup.
+  It writes two ZIPs and a checksum file to `apps/desktop/release/preview/`. Keep the three files
+  together. See the [first-run guide](windows-preview.md) and §14.26.
+- **Endurance evidence** has an offline [report check](windows-contribution.md#read-the-result).
+  The default is twelve hours. Keep the original exit code and report with the tested commit (§14.27).
+- An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
+  and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
+  Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
+- Development and the new receiver measurements used Windows. GitHub Actions also covers Linux.
 
 ## Read in this order
 
@@ -33,7 +52,7 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 1. Node.js 22.12 or newer (Electron 45 requires it; development used Node 26).
 2. `ffmpeg` and `ffprobe` on PATH. Development used the gyan.dev **full** build of ffmpeg 8.0. A smaller build
    works for the blocks it supports; anything missing is reported before a pipeline starts.
-3. `npm install`, then `npm run fetch-binaries` (downloads MediaMTX v1.21.2 into `.binaries/` and checks its
+3. `npm ci`, then `npm run fetch-binaries` (downloads MediaMTX v1.21.2 into `.binaries/` and checks its
    SHA-256).
 4. `npm run desktop` opens the app. `npm run check` runs the fast checks.
 
@@ -41,12 +60,19 @@ Every command is listed under _Run things_ in [CLAUDE.md](../CLAUDE.md).
 
 ## What is verified, and how
 
-| Check                                                        | Command                    | Covers                                                                                                                                                               | State on 2026-11-16                                                                                                                                                                                   |
-| ------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Typecheck, lint, unit tests                                  | `npm run check`            | Schemas, the compiler (the exact ffmpeg command of every block), the diff, the supervisor against fake processes, parsers, editor logic                              | 359 tests in 33 files pass                                                                                                                                                                            |
-| Integration and chaos tests                                  | `npm run test:integration` | A real hub and real ffmpeg sending to a stand-in platform, with processes and destinations killed or frozen on the way: 15 files, one per area                       | 69 tests in 15 files pass, in about nine minutes                                                                                                                                                      |
-| Desktop app, end to end                                      | `npm run test:desktop`     | The real Electron app driven over the DevTools protocol: sandboxing, keys encrypted on disk, a pipeline started from the window, reload, quit leaving nothing behind | Passes. It needs a display, so CI skips it                                                                                                                                                            |
-| CI ([.github/workflows/ci.yml](../.github/workflows/ci.yml)) | on every push              | The first two rows, on Windows and Linux runners                                                                                                                     | First run 2026-12-16: all passed on Linux; on Windows 15 streaming tests failed because Chocolatey's ffmpeg is a launcher. Fixed since (`followLauncher`); check the Actions tab for the run after it |
+| Check                           | Command                                       | Coverage                                                                                                                                          |
+| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript, lint and unit tests | `npm run check`                               | Includes worker clocks, secret handling, readiness, report privacy, stale commands and switch routes                                              |
+| Integration and fault injection | `npm run test:integration`                    | Real FFmpeg and MediaMTX on loopback. Covers source, worker, hub and destination failure. Set `COIL_SKIP_SCREEN=1` to omit screen capture.        |
+| Destination recovery            | `npm run test:network`                        | [SRT delay, loss, isolated outage and blocked RTMP recovery](windows-contribution.md#interrupt-one-destination)                                   |
+| Live cut                        | `npm run demo:contribution`                   | Real SRT or UDP main, RTMP standby, three independent program decoders, tones and transport timing                                                |
+| Endurance                       | `npm run test:soak`                           | Twelve-hour default with a unique NDJSON report. Require a passing final record.                                                                  |
+| Desktop                         | `npm run test:desktop`                        | Sandboxing, encrypted keys, exported diagnostics, cancelled Stop, reload, relaunch, guarded Preview edits and HLS delivery in an isolated profile |
+| CI                              | [GitHub Actions](../.github/workflows/ci.yml) | Check the run for the exact proposed commit on Windows and Linux. A green CI run does not exercise Electron or the long run.                      |
+
+Windows focused failover, alarm and caption suites passed with FFmpeg 8.0 full and 9.1 essentials,
+MediaMTX v1.21.2 and Node.js 26.13.1. See [design §14.19](design/0001-runtime-architecture.md#1419-windows-contribution-and-failover-2026-12-17)
+for the loss timings and lab limits.
 
 By hand: the owner ran the desktop app on 2026-11-16 and reported that a camera worked through the _Camera /
 capture device_ input, and that the app looked good in general. Which device, and at what size and rate, was not
@@ -56,8 +82,8 @@ recorded.
 
 Read this list before telling anyone the product is ready.
 
-- **No long run.** Nothing has been left streaming for hours. Memory growth, log growth and drift over a day are
-  unknown. The design calls this the soak test (milestone M5).
+- **Production load.** The synthetic lab cannot establish endurance of a production host, a hardware
+  encoder or the actual destination mix. Keep an independent receiver and a measured fallback plan.
 - **No real platform in the tests.** Outputs are tested against a second MediaMTX standing in for Twitch,
   YouTube and the rest. Whether each real platform accepts the stream has not been tested here.
 - **GPU encoding has only been run on an NVIDIA card.** The Intel, AMD and Apple encoders compile to the
@@ -69,24 +95,26 @@ Read this list before telling anyone the product is ready.
 - **Native dialogs** in the desktop app (file chooser, the "a pipeline is running" prompt on quit) have not been
   clicked through by a test, and **engine-crash recovery** in the app has never been exercised.
 - **Closed captions** were read back with ffmpeg's decoder only, never on a broadcast receiver or a platform.
-- The limitations in design §14.3 still stand. The ones a new user is most likely to hit: a source with no
-  sound, a file whose audio is ADTS AAC in MPEG-TS, and an H.265 ingest sent straight to an RTMP output.
+- Remaining limitations include missing audio on live sources, frame-rate
+  reduction with embedded captions and transitions between live sources. A direct HEVC ingest now
+  requests enhanced RTMP where supported. Check the destination's codec support.
 
 ## Open source
 
-- **The licence is AGPL-3.0-only**, with the copyright held by "The Coil authors" (`LICENSE`, the README,
-  `license` in every `package.json`). Coil runs ffmpeg as a separate program, so a GPL ffmpeg does not change
-  Coil's licence.
-- Of the 501 npm packages installed, 499 carry permissive licences (MIT, ISC, Apache-2.0, BSD and similar) and
-  two are under MPL-2.0, which asks only that changes to those two packages' own files be shared. None is GPL,
-  and none is unlicensed.
-- No third-party binaries, fonts, images or media are stored here. MediaMTX and ffmpeg are downloaded or taken
-  from PATH. The only images are Coil's own logo and icons, drawn by `tools/brand.mjs`.
+- **Coil uses AGPL-3.0-only.** The preview includes a copy of `LICENSE` and names its corresponding
+  source ZIP in `build.json`. The same file lists application dependencies and their lockfile integrity values.
+- `THIRD-PARTY-NOTICES.txt` covers the npm bundles and points to the separate Electron, Chromium and
+  MediaMTX notices. The preview carries MediaMTX under `resources/binaries`. The operator supplies
+  the FFmpeg and FFprobe command-line tools. Check the inventory and native dependency notices for
+  the exact build before distribution.
+- The repository includes
+  Coil's logo, its icons and a Windows screenshot of the synthetic rehearsal. The sample uses no
+  recordings or customer material.
 - Vulnerabilities are reported privately: see [SECURITY.md](../SECURITY.md).
 
-Still to do for a downloadable build: a third-party notices file listing the bundled packages' licences, and for
-a bundled GPL ffmpeg its licence text and a link to its source. Optional, and usual for a public project: a code
-of conduct, and issue and pull-request templates.
+The [issue template](../.github/ISSUE_TEMPLATE/bug_report.md) asks for a reproducible route, test
+environment and independent receiver evidence. A code of conduct and a pull request template remain
+optional follow-up work.
 
 ## Decisions waiting for the owner
 
@@ -109,8 +137,8 @@ of conduct, and issue and pull-request templates.
   CLAUDE.md if something was learned the hard way.
 - **New npm packages** are named in the commit message that adds them. Anything else that has to be downloaded
   or installed is asked for first.
-- **Tests never open a camera or a microphone**, and never record the screen beyond a 320-pixel corner that is
-  measured and discarded.
+- **Tests never open a camera or a microphone.** The Windows capture suite can sample a 320-pixel
+  desktop corner. Set `COIL_SKIP_SCREEN=1` to skip that test. The contribution labs use generated signals.
 - **Secrets:** stream keys are never written to a document, a log, a test fixture or a commit.
 
 ## Where things are at runtime
