@@ -66,8 +66,11 @@ describe('compile', () => {
     )
     const command = (id: string) => displayArgv(plan.workers.find((w) => w.id === id)!.argv).join(' ')
 
-    expect(command('encode:enc')).toMatchInlineSnapshot(
-      `"-use_wallclock_as_timestamps 1 -rtsp_transport tcp -i rtsp://<hub>/src/obs -vf scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,format=yuv420p -c:v libx264 -preset veryfast -b:v 6000k -maxrate 6000k -bufsize 12000k -g 120 -keyint_min 120 -sc_threshold 0 -bf 2 -af aresample=48000:async=1 -c:a aac -b:a 160k -ar 48000 -ac 2 -f rtsp -rtsp_transport tcp rtsp://<hub>/stage/enc"`
+    // Exercise the full audio expression against real PCM in audio-clock.itest.ts.
+    expect(
+      command('encode:enc').replace(/ -af \S+ -c:a /, ' -af <program audio> -c:a ')
+    ).toMatchInlineSnapshot(
+      `"-use_wallclock_as_timestamps 1 -rtsp_transport tcp -i rtsp://<hub>/src/obs -vf scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,format=yuv420p -c:v libx264 -preset veryfast -b:v 6000k -maxrate 6000k -bufsize 12000k -g 120 -keyint_min 120 -sc_threshold 0 -bf 2 -af <program audio> -c:a aac -b:a 160k -ar 48000 -ac 2 -f rtsp -rtsp_transport tcp rtsp://<hub>/stage/enc"`
     )
     // Egress copies, reads the hub over RTMP (never RTSP), and its key never appears in a displayed command.
     expect(command('egress:twitch')).toMatchInlineSnapshot(

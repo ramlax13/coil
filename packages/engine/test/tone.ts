@@ -8,6 +8,34 @@ const tones = [440, 880, 1000, 1320].map((hz) => ({
   coefficient: 2 * Math.cos((2 * Math.PI * hz) / sampleRate)
 }))
 
+// The half-second tone detector can still identify a note containing a dropout.
+// This separate test applies only to our continuous synthetic reference tones.
+export const maxQuietMs = 20
+
+export class ToneContinuity {
+  private run = 0
+  private longest = 0
+  lastDbfs = -96
+
+  /** Whole signed 16-bit samples. Keep the run across decoder windows. */
+  add(pcm: Buffer) {
+    let power = 0
+    for (let i = 0; i < pcm.length; i += 2) {
+      const value = pcm.readInt16LE(i)
+      // Below approximately -69 dBFS. Ordinary zero crossings last a few samples.
+      this.run = Math.abs(value) < 12 ? this.run + 1 : 0
+      this.longest = Math.max(this.longest, this.run)
+      power += value * value
+    }
+    const rms = Math.sqrt(power / (pcm.length / 2)) / 32768
+    this.lastDbfs = rms ? Math.max(-96, Math.round(20 * Math.log10(rms))) : -96
+  }
+
+  get peakQuietMs() {
+    return (this.longest * 1000) / sampleRate
+  }
+}
+
 export function identifyTone(pcm: Buffer): number {
   const windows = Math.floor(pcm.length / 2 / windowSize)
   if (windows < 3) return NaN

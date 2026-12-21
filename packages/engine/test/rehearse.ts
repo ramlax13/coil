@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util'
 import { BACKUP, contribution, labProfile, MAIN, OUTPUTS, PROFILES } from './contribution'
 import { waitFor, worker } from './harness'
+import { checkAlignment } from './sync'
 
 const { values } = parseArgs({
   options: {
@@ -39,7 +40,7 @@ async function rehearse() {
   const verify = async (signal: typeof MAIN | typeof BACKUP) => {
     cancelled.signal.throwIfAborted()
     const bytes = await link.bytes()
-    await link.verify(signal)
+    const receivers = await link.verify(signal, true)
     const after = await link.bytes()
     if (paths.some((p) => after[p] <= bytes[p])) throw new Error('A receiver stopped getting bytes.')
     if (outputs().some((w, i) => w.pid !== pids[i] || w.restarts || w.state !== 'running'))
@@ -52,6 +53,14 @@ async function rehearse() {
     )
       throw new Error('UDP program continuity or timestamp error.')
     if (udp.maxGapMs >= 5000) throw new Error('UDP delivery paused for five seconds or more.')
+    console.log('  Audio minus picture timestamp in ms. Negative means audio leads.')
+    console.table(
+      paths.map((key) => ({
+        output: key.toUpperCase(),
+        ...receivers[key].sync
+      }))
+    )
+    for (const key of paths) checkAlignment(receivers[key].sync, key)
     const expected = signal === MAIN ? 'running' : 'backup'
     const statuses = state().outputs
     if (statuses?.length !== 3 || statuses.some((o) => o.state !== expected))

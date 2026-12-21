@@ -117,7 +117,11 @@ These come from measured failures (design §13). Do not "simplify" them away.
   The one exception is a stage whose encoder asked for `preRoll` (_Send the fallback before the source
   arrives_): its readers may start on the slate, because showing it is the point.
 - **A stage's slate must match the stage's exact output format**, or platforms see a format change mid-stream.
-- **Encode workers use `-use_wallclock_as_timestamps 1`** on their input.
+- **Keep both sides of a contribution switch on the same clock** (§14.25). With an SRT or
+  UDP input on either side the encoder reads local MPEG-TS over SRT. Other encoders read RTSP
+  over TCP with arrival timestamps. Keep the stage publisher on RTSP so its slate can take
+  over promptly. Test buffered audio, actual gaps and signed alignment with
+  `npm run test:integration -- audio-clock.itest.ts sync.itest.ts` and `npm run demo:contribution`.
 - **A filter block has no process and no hub path.** It returns a `filter` step; the compiler hands every
   filter between a hub stream and an encoder to that encoder, which runs them in one ffmpeg. Never give a
   filter its own worker: each extra encode costs quality, CPU and latency.
@@ -251,6 +255,7 @@ npm run app                # build the editor, start the engine, open the editor
 npm run desktop            # build the Electron app and open it
 npm run test:desktop       # build it, then drive the real app end to end (window, keys, pipeline, quit)
 npm run package            # unpacked app in apps/desktop/release (no installer)
+npm run preview:windows    # committed x64 build, corresponding source ZIP and checksums
 npm run brand              # redraw the logo and icons from tools/brand.mjs
 ```
 

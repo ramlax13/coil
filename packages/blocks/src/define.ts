@@ -70,6 +70,8 @@ export interface PlanContext {
   self: string
   /** Hub path this block reads. Empty for inputs and filters. */
   upstream: string
+  /** Preserve the common MPEG-TS clock when encoding a contribution feed. */
+  contributionClock?: boolean
   /** Video codec of the stream this block reads, when an encoder upstream fixes it. */
   upstreamVideoCodec?: VideoCodec
   /** Whether a reader can advertise enhanced RTMP for a source of unknown codec. */

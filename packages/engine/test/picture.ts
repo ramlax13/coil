@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import type { Socket } from 'node:dgram'
 import { binaries, waitFor } from './harness'
-import { identifyTone } from './tone'
+import { identifyTone, ToneContinuity } from './tone'
 import type { Platform } from './harness'
 
 type Colour = 'red' | 'blue' | 'other'
@@ -80,11 +80,15 @@ function decoder(input: string[], udp?: Socket) {
     })
   })
   let pcm: Buffer = Buffer.alloc(0)
+  const continuity = new ToneContinuity()
+  let joined = false
   const audio = { tone: 0, windows: 0, consecutive: 0, since: 0, last: 0, peakGapMs: 0 }
   child.stderr.on('data', (chunk: Buffer) => {
     pcm = Buffer.concat([pcm, chunk])
     while (pcm.length >= halfSecond) {
-      const tone = identifyTone(pcm.subarray(0, halfSecond)) || 0
+      const window = pcm.subarray(0, halfSecond)
+      const tone = identifyTone(window) || 0
+      if (joined) continuity.add(window)
       pcm = pcm.subarray(halfSecond)
       const now = performance.now()
       if (audio.windows) audio.peakGapMs = Math.max(audio.peakGapMs, Math.round(now - audio.last))
@@ -95,6 +99,9 @@ function decoder(input: string[], udp?: Socket) {
       }
       audio.windows++
       audio.consecutive++
+      // Ignore only decoder priming. Once joined, track every subsequent window,
+      // even if the note later disappears or the feed changes.
+      if (tone && audio.consecutive >= 2) joined = true
       audio.last = now
     }
   })
@@ -178,7 +185,7 @@ function decoder(input: string[], udp?: Socket) {
       pulses,
       lastPulse,
       peakPulseGapMs,
-      audio: { ...audio }
+      audio: { ...audio, peakQuietMs: continuity.peakQuietMs, lastDbfs: continuity.lastDbfs }
     }),
     close: async () => {
       udp?.off('message', receive)

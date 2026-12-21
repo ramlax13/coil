@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { VideoCodec } from '@coil/schema'
+import { programAudio } from './audio-clock'
 import { defineBlock } from './define'
 import {
   absolutePath,
@@ -267,7 +268,7 @@ export const encodeBlock = defineBlock({
         rate: config.frameRateConversion === 'blend' ? `framerate=fps=${rate}` : `fps=${rate}`,
         finish: ['format=yuv420p']
       },
-      [`aresample=${AUDIO_SAMPLE_RATE}:async=1`],
+      programAudio,
       tracks
     )
     const variant = [
@@ -299,14 +300,19 @@ export const encodeBlock = defineBlock({
           ...(tracks > 1 ? [`${tracks} audio`] : [])
         ].join(' '),
         argv: [
-          // Wall-clock input timestamps keep the fps/resample filters from emitting a burst of
-          // extra media each time the hub switches between the live source and its fallback.
-          '-use_wallclock_as_timestamps',
-          '1',
-          '-rtsp_transport',
-          'tcp',
-          '-i',
-          [ctx.hub(ctx.upstream, 'rtsp', 'read')],
+          // TS audio can arrive in groups well after the corresponding video.
+          // Read their common timestamps over local SRT. The other inputs retain
+          // wall time to absorb buffered media on a direct RTMP reconnect.
+          ...(ctx.contributionClock
+            ? ['-analyzeduration', '1000000', '-i', [ctx.hub(ctx.upstream, 'srt', 'read')]]
+            : [
+                '-use_wallclock_as_timestamps',
+                '1',
+                '-rtsp_transport',
+                'tcp',
+                '-i',
+                [ctx.hub(ctx.upstream, 'rtsp', 'read')]
+              ]),
           ...graph.inputs,
           ...graph.video,
           '-c:v',
@@ -321,6 +327,11 @@ export const encodeBlock = defineBlock({
           String(AUDIO_SAMPLE_RATE),
           '-ac',
           '2',
+          // Keep publishing over TCP so the hub can switch immediately to its
+          // matching slate if this process dies. Flush media at the stage boundary.
+          ...(ctx.contributionClock
+            ? ['-muxdelay', '0', '-flush_packets', '1', '-avoid_negative_ts', 'make_zero']
+            : []),
           ...publishToHub(ctx.hub(ctx.self, 'rtsp', 'publish'))
         ],
         restart: 'always',
@@ -328,6 +339,9 @@ export const encodeBlock = defineBlock({
           `encoder:${softwareEncoder}`,
           'encoder:aac',
           ...(hardware === 'software' ? [] : [`hardware:${encoder.name}`]),
+          ...(ctx.contributionClock ? ['protocol:srt'] : []),
+          'filter:asetpts',
+          'filter:aresample',
           ...graph.needs
         ]
       }

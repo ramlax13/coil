@@ -1,6 +1,6 @@
 # Handoff: where Coil stands
 
-Last updated 2026-12-17. Start here if you are picking this project up. This page holds what the other documents
+Last updated 2026-12-21. Start here if you are picking this project up. This page holds what the other documents
 do not: the current state in one place, what has and has not been proven, the decisions that are waiting, and how
 work has been done so far. Keep it current: when one of these facts changes, change it here in the same commit.
 
@@ -20,6 +20,14 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **File inputs** use FFprobe for connected recordings before Start and Apply. MPEG-TS with AAC
   travels to the hub over SRT. Video-only recordings require an explicit silent stereo choice.
   A failed header or track check preserves the running program (§14.23).
+- **Encoder audio** uses the sample count between confirmed timing changes. The timing tests
+  cover buffered arrivals, missing samples and clocks running fast or slow (§14.24). The network and
+  endurance tests also measure short holes in the decoded reference tone on each receiver.
+  SRT and UDP contributions preserve the media clock. Both sides of the switch use the same reader.
+  The rehearsal and long run measure signed audio offsets in decoded media (§14.25).
+- **Windows preview** builds with `npm run preview:windows` on a clean x64 checkout after setup.
+  It writes two ZIPs and a checksum file to `apps/desktop/release/preview/`. Keep the three files
+  together. See the [first-run guide](windows-preview.md) and §14.26.
 - An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
   and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
@@ -85,7 +93,7 @@ Read this list before telling anyone the product is ready.
 - **Native dialogs** in the desktop app (file chooser, the "a pipeline is running" prompt on quit) have not been
   clicked through by a test, and **engine-crash recovery** in the app has never been exercised.
 - **Closed captions** were read back with ffmpeg's decoder only, never on a broadcast receiver or a platform.
-- Remaining limitations include a missing audio track, ADTS AAC in a transport-stream file, frame-rate
+- Remaining limitations include missing audio on live sources, frame-rate
   reduction with embedded captions and transitions between live sources. A direct HEVC ingest now
   requests enhanced RTMP where supported. Check the destination's codec support.
 

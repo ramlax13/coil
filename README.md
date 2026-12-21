@@ -9,9 +9,11 @@ Build a live video pipeline from blocks. Take a contribution feed over SRT, keep
 encode once and send the program to several destinations. Each sender has its own supervisor, so a
 destination that stops responding can reconnect while the others keep running.
 
-> **Alpha · Run from source.** Try the [Windows contribution rehearsal](docs/windows-contribution.md)
-> before a show. Failover can include a visible pause or slate. Confirm picture and sound at the
-> actual receivers and keep an independent backup path. See [verified coverage](docs/handoff.md)
+> **Windows alpha for lab evaluation.** If you have the x64 ZIP, follow the
+> [first-run guide](docs/windows-preview.md). Read the [release notes](docs/releases/2.0.0-alpha.0.md)
+> for measured switch times. To build it yourself, see [Quick start](#quick-start).
+> Failover can include a visible pause or slate. Confirm picture and sound at the actual receivers
+> and keep an independent backup path. See [verified coverage](docs/handoff.md)
 > and [runtime design](docs/design/0001-runtime-architecture.md) for current limits.
 
 ![Coil on Windows showing the selected amber standby path, moving test card and stereo levels](docs/failover-rehearsal.png)
@@ -124,6 +126,11 @@ npm run package
 The unsigned app is in `apps/desktop/release/win-unpacked`. Keep the folder together. MediaMTX is
 included. The target machine needs FFmpeg and FFprobe. Use `npm run test:package:windows` to
 build and exercise the unpacked executable on a Windows desktop.
+
+From a clean commit, `npm run preview:windows` builds the unsigned x64 ZIP, a source ZIP from the
+same commit and `SHA256SUMS.txt` under `apps/desktop/release/preview/`. Use
+`npm run preview:windows -- --check` to inspect an in-progress build without making archives.
+See the [preview guide](docs/windows-preview.md) for requirements and the first cut.
 
 You can also run a pipeline file without the editor. Copy [examples/file-to-hls.json](examples/file-to-hls.json),
 point `path` at a video file and `dir` at an existing folder, and:
@@ -352,7 +359,10 @@ npm run test:soak -- --seconds 43200 --report coil-soak-12h.ndjson
 ```
 
 runs the [three-output endurance test](docs/windows-contribution.md#endurance-test) with continuous
-receiver decoding, MPEG-TS timing checks and per-process resource samples.
+receiver decoding, MPEG-TS timing checks and per-process resource samples. Both the rehearsal and
+the endurance test compare picture and sound timestamps on each path. Encoders fed by SRT or UDP
+use the media clock on both sides of the switch. The endurance test also looks for
+dropouts longer than 20 ms in the continuous test tone, even when the pitch is still recognisable.
 
 ```bash
 npm run test:desktop

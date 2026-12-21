@@ -12,6 +12,8 @@ import { parseArgs, promisify } from 'node:util'
 import { contribution, labProfile, MAIN, PROFILES } from './contribution'
 import { ffprobeBeside } from '../src/probe'
 import { binaries, isAlive, sleep } from './harness'
+import { maxQuietMs } from './tone'
+import { checkAlignment, maxOffsetMs } from './sync'
 
 const { values } = parseArgs({
   options: {
@@ -45,7 +47,15 @@ const record = (event: string, data: object = {}) => {
 type Link = Awaited<ReturnType<typeof contribution>>
 type Usage = { rss: number; privateBytes?: number; handles: number }
 const mib = 1024 * 1024
-const limits = { memoryGrowth: 128 * mib, handlesGrowth: 64, driftMs: 3000, stallMs: 3000, logs: 64 * mib }
+const limits = {
+  memoryGrowth: 128 * mib,
+  handlesGrowth: 64,
+  driftMs: 3000,
+  stallMs: 3000,
+  maxQuietMs,
+  maxOffsetMs,
+  logs: 64 * mib
+}
 const warmupSeconds = Math.min(300, Math.floor(duration / 5))
 const run = promisify(execFile)
 
@@ -155,6 +165,18 @@ async function measure(link: Link, ids: Record<string, number>) {
       backupKbps: nodes.backup?.stats?.bitrateKbps,
       selected: nodes.take?.selection?.active,
       udpBytes: udp.bytes,
+      audio: Object.fromEntries(
+        Object.entries(link.pictures.readings()).map(([id, { audio }]) => [
+          id,
+          {
+            tone: audio.tone,
+            windows: audio.windows,
+            ageMs: Math.round(performance.now() - audio.last),
+            lastDbfs: audio.lastDbfs,
+            peakQuietMs: audio.peakQuietMs
+          }
+        ])
+      ),
       workers: workers.map((w) => ({
         id: w.id,
         state: w.state,
@@ -213,6 +235,7 @@ async function measure(link: Link, ids: Record<string, number>) {
         if (performance.now() - picture.lastPulse > limits.stallMs || picture.peakPulseGapMs > limits.stallMs)
           fail(channel + ' reference marker froze')
         const { audio } = picture
+        if (audio.peakQuietMs > limits.maxQuietMs) fail(channel + ' gap in continuous tone')
         if (
           audio.tone !== MAIN.tone ||
           audio.since !== reference[channel].audio.since ||
@@ -264,7 +287,8 @@ async function measure(link: Link, ids: Record<string, number>) {
           peakMarkerGapMs: s.peakPulseGapMs,
           audioWindows: s.audio.windows,
           tone: s.audio.tone,
-          peakAudioGapMs: s.audio.peakGapMs
+          peakAudioGapMs: s.audio.peakGapMs,
+          peakQuietMs: s.audio.peakQuietMs
         }
       ])
     ),
@@ -319,9 +343,10 @@ async function measure(link: Link, ids: Record<string, number>) {
     })
   }
   async function verify() {
-    const result = await link.verify(MAIN)
+    const result = await link.verify(MAIN, true)
     verifications++
     record('decoded', { elapsedMs: elapsed(), result })
+    for (const path of ['srt', 'rtmp', 'udp'] as const) checkAlignment(result[path].sync, path)
   }
 
   const unsubscribe = engine.on((event) => {
@@ -357,6 +382,9 @@ async function measure(link: Link, ids: Record<string, number>) {
     unsubscribe()
     await monitoring
   }
+  // Catch a dropout in a final window received between the last poll and shutdown.
+  for (const [channel, { audio }] of Object.entries(link.pictures.readings()))
+    if (audio.peakQuietMs > limits.maxQuietMs) fail(channel + ' gap in continuous tone')
   if ([udp.timing.audio, udp.timing.video, udp.timing.pcr].some((s) => !s.count))
     fail('missing program timestamps')
   if (checks < 2 || samples < 2 || verifications < 2 || elapsed() < duration * 1000)

@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { monitorPictures } from './picture'
 import { ProgramTiming } from './timing'
+import { audioPulse, measureSync, videoPulse } from './sync'
 import { Engine, ingestAddress } from '../src/index'
 import { freeTcpPort, freeUdpPort } from '../src/hub/ports'
 import { ProgressParser } from '../src/supervisor/progress'
@@ -102,12 +103,13 @@ function sendFeed(signal: Signal, url: string, profile: Profile) {
       'lavfi',
       '-i',
       `testsrc2=s=${width}x${height}:r=${gop * 1000}/1001,drawbox=x=0:y=0:w=160:h=90:color=${signal.colour}:t=fill,` +
-        "drawbox=x=44:y=28:w=16:h=16:color=lime:t=fill:enable='lt(mod(t,1),0.5)'",
+        "drawbox=x=44:y=28:w=16:h=16:color=lime:t=fill:enable='lt(mod(t,1),0.5)'," +
+        videoPulse,
       '-re',
       '-f',
       'lavfi',
       '-i',
-      `sine=frequency=${signal.tone}:sample_rate=48000`,
+      `sine=frequency=${signal.tone}:sample_rate=48000,${audioPulse}`,
       '-c:v',
       'libx264',
       '-preset',
@@ -301,24 +303,29 @@ export async function contribution(
     const pictures = (monitors = monitorPictures(platform, udp.socket))
     await pictures.expectPicture('red', 15000)
     await pictures.expectTone(MAIN.tone)
-    const verify = async (signal: Signal) => {
+    const verify = async (signal: Signal, withSync = false) => {
       const frames = await pictures.expectPicture(signal.colour)
       const sound = await pictures.expectTone(signal.tone)
       const file = join(tmp.dir, 'sample.ts')
       const udpCheck = async () => {
         await udp.saveClip(file)
-        const [tracks, program] = await Promise.all([audioTracksOf(['-i', file]), programOf(file)])
-        return { tracks, program }
+        const [tracks, program, sync] = await Promise.all([
+          audioTracksOf(['-i', file]),
+          programOf(file),
+          withSync ? measureSync(['-i', file]) : undefined
+        ])
+        return { tracks, program, sync }
       }
       const pathCheck = async (key: 'rtmp' | 'srt') => {
-        const [picture, audio] = await Promise.all([
+        const [picture, audio, sync] = await Promise.all([
           platform.probe(key),
-          audioTracksOf(platform.reading(key))
+          audioTracksOf(platform.reading(key)),
+          withSync ? measureSync(platform.reading(key), true) : undefined
         ])
         const pixel = frames[key].pixel
         if (audio.length !== 1 || audio[0]!.hz !== signal.tone)
           throw new Error(`${key}: wrong reference tone`)
-        return { picture, pixel, audio }
+        return { picture, pixel, audio, sync }
       }
       const [rtmp, srt, ts] = await Promise.all([pathCheck('rtmp'), pathCheck('srt'), udpCheck()])
       for (const [key, received] of Object.entries({ rtmp, srt })) {

@@ -148,7 +148,7 @@ stateDiagram-v2
 
 - **"Running" is evidence-based**: it requires `out_time` advancing in `-progress` output. The current code marks a process running after a 500 ms timer. The watchdog must test that **`out_time` advances, not that progress events arrive**. In M0, an egress blocked on a stalled destination kept emitting progress events every 0.5 s for 20 s while `out_time` stayed frozen.
 - Egress also gets `-rw_timeout 5000000` as a backstop. In M0 it made a blocked egress exit after ~16 s, not 5 s, so the 10 s watchdog remains the primary mechanism.
-- Encode workers read their input with `-use_wallclock_as_timestamps 1`. Without it, each source switch (live ↔ slate) made the encoder's fps/resample filters emit ~0.8 s of extra media in a burst, permanently adding that much latency at the platform. With it, drift per switch was ≤ 0.36 s.
+- Encoders normally read RTSP with `-use_wallclock_as_timestamps 1`. Without it, each switch between live and slate in the original RTMP test made the fps/resample filters emit ~0.8 s of extra media in a burst. Arrival timestamps kept drift per switch at ≤ 0.36 s in that test. Direct SRT and UDP contributions and their standbys instead use the common MPEG-TS clock (§14.25).
 - **Backoff**: exponential with jitter, 1 s → 30 s cap; resets after 60 s of healthy running. Egress default: retry forever (a broadcaster wants their destination back no matter what). File sources: per loop setting.
 - **Restart scope**: a worker restarts alone. If an encode worker restarts, its egress workers are *not* restarted: they're reading from the hub, which keeps them connected (with `alwaysAvailable` on stage paths too — to be verified in the spike).
 - **Progress parsing** is line-buffered (chunks can split lines) and parses `key=value` on the first `=` only.
@@ -944,3 +944,31 @@ MPEG-TS is identified by contents and published to the hub over local SRT. The p
 **Tested.** Windows FFmpeg 8.0 and 9.1 played a transport stream named `recording.dat` through the encoder. The RTMP receiver saw the red reference patch and decoded 440 Hz after rejected changes to an unreadable file, a video-only file and a missing track. The applied ID and all three worker PIDs survived the refusals. An approved video-only MP4 then produced a blue patch and silent stereo samples, finished without looping and left the same output connected. In the unpacked desktop app, both Start and Preview were disabled until the silent track was approved. The warning remained visible and the displayed command included the generated track.
 
 **Limits.** Inspecting a header does not certify every packet, codec or possible decoder. Keep recordings immutable while in use and play them through the intended chain. Changing a valid source can still interrupt the picture while the encoder reconnects. Sources received live must supply the expected audio tracks.
+
+### 14.24 Keeping buffered audio intact (2026-12-19)
+
+**Reproduced.** A Windows endurance run stopped on a UDP tone change after 21 minutes 50 seconds. UDP continuity and timestamp checks stayed clean. A separate investigation found a reproducible audio defect. With FFmpeg 9.1 a steady tone had quiet intervals up to 113 ms in decoded audio on loopback. Pausing a TCP reader and then releasing every queued packet produced entire half-second windows of silence. The original incident did not retain samples, so its exact cause remains unknown.
+
+**Built.** Each audio track measures the difference between elapsed input time and elapsed sample count. The reader supplies either arrival or media timestamps (§14.25). Frames arriving in less than half their duration count as audio but do not steer the clock. The offset has to stay within 30 ms of a candidate for 90 ms before the encoder follows it. The [timestamp filter](https://ffmpeg.org/ffmpeg-filters.html#setpts_002c-asetpts) feeds a [resampler](https://ffmpeg.org/ffmpeg-resampler.html#Resampler-Options) that can correct sustained drift gradually and insert or trim samples for lasting gaps. The corrected samples receive consecutive timestamps relative to the first one.
+
+**Tested.** On Windows with FFmpeg 8.0 and 9.1 the compiled filter preserved a 440 Hz tone when packets were grouped or released after a 780 ms pause. A gradual release over 220 ms also passed. Separate fixtures preserved the duration of missing audio of 64 and 533 ms within 5 ms. A five-minute simulated clock error of ±200 ppm left less than 20 ms of duration error in either direction. A local relay held the encoder input six times for 300–780 ms without discarding data. Both versions kept the tone on all three outputs through this exercise.
+
+**Limits.** A receiver can still wait for late packets. This change cannot recover missing sound and adds a confirmation interval before correcting a step. The timing fixtures measure decoded sample continuity and total duration. Verify lip sync through every source change and the actual delivery path.
+
+### 14.25 Contribution timestamps and receiver alignment (2026-12-21)
+
+**Measured.** Audio and video can keep advancing at the same rate while staying far apart. A generated pulse on a 720p UDP input reached the local hub within 2 ms on the SRT reader, but about 195 ms apart when read over RTSP. A reference tone alone missed this error.
+
+**Built.** An encoder whose input or alternate is SRT listener, SRT caller or UDP reads the hub over SRT with one second of analysis. MPEG-TS puts both tracks on a common timeline. This applies to the RTMP standby too, so a take only redirects the path. The encoder flushes its RTSP output promptly. Keeping that publisher on TCP lets the hub release the stage and take its slate when the encoder dies. Other inputs retain the original clock policy (§5.1).
+
+**Tested.** The [marker reader](../../packages/engine/test/sync.ts) pairs the edges of a one-second picture patch and level change every three seconds. Windows FFmpeg 8.0 and 9.1 measured known offsets of −115, 0 and +155 ms within a frame plus one 10 ms sound window. The rehearsal and soak reject ambiguous, insufficient or out-of-range evidence. In the [two 720p trials](../releases/2.0.0-alpha.0.md#what-we-measured), the maximum absolute offset was 32 ms across all three paths in steady states. No sender restarted. The largest observed audio timestamp step across a cut was 1.69 s.
+
+**Limits.** The ±100 ms marker limit is a local regression threshold. The reference repeats, so whole-period slips are invisible. A short sample between cuts cannot establish continuity through the cut. Rehearse long GOPs, source changes, reconnects, real receivers, interlacing, captions and hardware encoders on the intended route.
+
+### 14.26 Unsigned Windows preview (2026-12-21)
+
+**Built.** On x64 Windows, `npm run preview:windows` builds the desktop, checks the app archive against the current output, checks runtime files against the local Electron distribution and fetched MediaMTX, and collects notices for npm packages used in the bundles. It writes an app ZIP, a Git source ZIP and SHA-256 checksums under `apps/desktop/release/preview`. A build record names the commit, components and corresponding source archive. Archives require a clean tracked checkout. No Git tag, release, installer, publisher signature or external upload is created.
+
+**Tested.** Check mode on Windows verified 76 packaged files and collected notices for 20 npm packages. The [preview guide](../windows-preview.md) is included as START-HERE.txt. To verify a candidate, extract into a fresh folder and run `node tools/desktop-smoke.mjs --exe "<folder>/Coil.exe"` from the checkout. Keep the source and checksum files alongside the download.
+
+**Limits.** The prerequisites include a compatible FFmpeg and FFprobe on PATH. The inventory covers application bundles and identifies the runtime and media hub. Review native component notices and redistribution, signing and clean-machine launch and rollback before wider distribution.

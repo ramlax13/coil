@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { expect, it } from 'vitest'
 import { contribution, labProfile, MAIN } from './contribution'
 import { sleep, waitFor, worker } from './harness'
+import { maxQuietMs } from './tone'
 
 /**
  * Put a UDP hop on just the synthetic SRT output. Both ends are on loopback.
@@ -101,6 +102,7 @@ it('survives SRT packet loss and isolates a complete destination outage from RTM
       expect(seen.peakGapMs, id).toBeLessThan(2000)
       expect(seen.peakPulseGapMs, id).toBeLessThan(2000)
       expect(seen.audio.peakGapMs, id).toBeLessThan(2000)
+      expect(seen.audio.peakQuietMs, id).toBeLessThanOrEqual(maxQuietMs)
     }
 
     hop.mode = 'loss'
@@ -113,7 +115,8 @@ it('survives SRT packet loss and isolates a complete destination outage from RTM
       dropped: hop.dropped,
       bursts: hop.bursts,
       pictureGapMs: impaired.peakGapMs,
-      audioWindowGapMs: impaired.audio.peakGapMs
+      audioWindowGapMs: impaired.audio.peakGapMs,
+      peakQuietMs: impaired.audio.peakQuietMs
     })
     expect(hop.bursts).toBeGreaterThan(0)
     expect(hop.dropped).toBeGreaterThan(5)

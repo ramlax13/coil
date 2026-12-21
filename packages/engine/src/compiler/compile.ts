@@ -384,6 +384,11 @@ export function compile(
     const part: BlockPlan | undefined = planBlock(r, {
       self,
       upstream,
+      // Use the same local reader on both positions of a contribution switch.
+      // Only the hub path changes on a take, including a live RTMP standby.
+      contributionClock: [parent, backup].some(
+        (source) => source && ['input.udp', 'input.srtListen', 'input.srtCaller'].includes(source.node.type)
+      ),
       ...(upstreamVideoCodec ? { upstreamVideoCodec } : {}),
       upstreamAudioTracks: (parent && audioTracksOf.get(parent)) ?? 1,
       filters: (frame: Frame) =>

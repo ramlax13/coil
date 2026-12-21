@@ -14,7 +14,8 @@ The current launch priority is Windows contribution and failover over SRT, RTMP 
 The local transport lab, held destination checks and controls tied to the applied pipeline are built
 (design §14.19 and §14.20). The editor also has a local cut-and-return rehearsal and the unpacked
 Windows app has a package check (§14.21). Local destination tests cover SRT delay, burst loss
-and outage plus a blocked RTMP receiver (§14.22). The following checks remain.
+and outage plus a blocked RTMP receiver (§14.22). A Windows x64 preview build produces the
+unsigned app, its source, third-party notices and checksums (§14.26). The following checks remain.
 
 | Priority | Work                                                                                                        | Evidence needed                                                                            |
 | -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -36,7 +37,10 @@ are listed here too because they are the first item above.
 - **Enhanced RTMP interoperability** needs verification on platform receivers. Direct HEVC delivery
   through the local enhanced RTMP receiver works with compatible FFmpeg builds (design §14.19)
 - **A file that is not looping** ends, and a pipeline with an Encoder then shows the slate until it is stopped
-- **Drift** between a worker's clock and real time is reported, and nothing acts on it
+- **Clock drift** is reported per worker. The encoder corrects sustained audio timing changes
+  (§14.24). Generated markers measure picture and sound alignment in each steady state (§14.25).
+  Validate transitions and long-term alignment with independent receivers through each cut.
+  No automatic restart is triggered by drift alone.
 
 ## Resources
 

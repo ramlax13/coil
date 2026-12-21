@@ -60,6 +60,13 @@ mark tests motion. A separate check decodes clips and inspects the program table
 480, video and PCR PID 481, and English audio PID 482. A receiver can buffer media, so the output process
 can stay up while the picture pauses.
 
+In each stable state the test compares a green marker to a change in the tone level. Both run for
+one second every three seconds. The signed values are audio timestamp minus picture timestamp in
+milliseconds. A negative value means sound leads. The test needs at least two consecutive matched
+edges per path. It rejects ambiguous markers and offsets outside ±100 ms. This lab limit includes
+one frame of picture cadence and 10 ms audio windows. A periodic reference cannot distinguish a
+whole three-second slip. Check sync during the cut and at the far end with independent equipment.
+
 The rehearsal fails if the automatic selection takes five seconds or more, a stable backup picture
 starts at seven seconds or later, a sender restarts, the UDP receive gap reaches five seconds, or the
 program fails the media and continuity checks. These are local regression limits. Set tighter limits
@@ -161,16 +168,21 @@ The run keeps both senders connected. Use the shorter rehearsal separately for a
 - Each second the test checks counters, processes, source state and drift. The three receiver decoders
   run continuously. The UDP observer also checks packet alignment, transport errors, continuity counters,
   PCR and elementary stream timestamps, including wrap. It uses decoding time when B pictures are present.
+- Each decoder starts measuring gaps after two matching half-second tone windows. A run of more
+  than 20 ms near silence in the continuous reference tone fails the test, even across windows.
+  `peakQuietMs` measures decoded samples. `peakAudioGapMs` measures time between delivered windows.
+  These checks apply to the generated tone. Pauses in real program audio may be intentional.
 - Every minute it records working set, private memory and handles on Windows, plus log bytes and worker
   statistics. On Linux it samples resident memory and file descriptors. An independent format, tone and
-  program check runs at the beginning, hourly and at the end.
+  program check with the same alignment markers runs at the beginning, hourly and at the end.
 - For twelve hours, the baseline starts after five minutes. The run fails on growth above 128 MiB or
   64 handles in any measured process, log files above 64 MiB, more than three seconds of clock drift,
   missing media, a receiver sampling gap above three seconds, a UDP clock step above 500 ms, unexpected
   restarts, failed checks or surviving children. The NDJSON records the limits used.
 - Require exit code zero and a final `finish` record with `passed: true`. Inspect `violation` records and
   the resource trend. The first violation creates a `fault` record with up to eight recent readings,
-  both source clocks, encoder and output progress, free memory and event-loop delay. Use these to check
+  both source clocks, encoder and output progress, free memory and event-loop delay. Per-receiver
+  readings include the detected note, last window level in dBFS, age and longest quiet interval. Use these to check
   whether the two senders and the receivers paused together. Retain any failed run and investigate
   before repeating on a quiet machine.
 
