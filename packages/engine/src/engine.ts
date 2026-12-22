@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { getBlock } from '@coil/blocks'
 import { hasErrors, parseDoc } from '@coil/schema'
@@ -15,6 +16,8 @@ import type {
   PipelineDoc,
   PlanDiff,
   CaptureDevices,
+  FfmpegInstall,
+  FfmpegStatus,
   PreviewSink,
   ProbeReply,
   RunPlan,
@@ -23,6 +26,13 @@ import type {
   WorkerSnapshot
 } from '@coil/schema'
 import { defaultStateDir, resolveBinaries } from './binaries'
+import {
+  canInstallFfmpeg,
+  FFMPEG_BUILD,
+  InstallError,
+  installedFfmpeg,
+  installFfmpeg
+} from './ffmpeg-install'
 import type { BinaryPaths } from './binaries'
 import { listCaptureDevices } from './devices'
 import { deliveryOf } from './delivery'
@@ -58,7 +68,7 @@ import {
   secretsUsedBy,
   secretsUsedByPlan
 } from './plan/resolve'
-import { preflight, udpBinding, probeFfmpeg } from './preflight'
+import { MIN_FFMPEG_MAJOR, preflight, udpBinding, probeFfmpeg } from './preflight'
 import { ffprobeBeside, parseProbe, probeArgs, runProbe } from './probe'
 import { diffPlans } from './reconciler/diff'
 import type { IdentifiedPlan } from './reconciler/diff'
@@ -181,6 +191,7 @@ export class Engine {
   private hubInterrupted = false
   private lastStatsAt = 0
   private readonly probes = new Set<ChildProcess>()
+  private installing: { abort: AbortController; done: Promise<void> } | null = null
   /** Where each Backup switch is. Kept across applies, so an unrelated edit does not reset a switch. */
   private readonly switchStates = new Map<string, SwitchState>()
   private readonly standbyChecks = new Map<string, StandbyCheck>()
@@ -196,7 +207,7 @@ export class Engine {
 
   constructor(private readonly opts: EngineOptions = {}) {
     this.stateDir = opts.stateDir ?? defaultStateDir()
-    this.binaries = resolveBinaries(opts.binaries)
+    this.binaries = resolveBinaries(opts.binaries, process.env, installedFfmpeg(this.stateDir))
     this.spawn = opts.spawn ?? spawnProcess
     this.registry = new ChildRegistry(join(this.stateDir, 'children.json'), (ok) => {
       this.registryUnavailable = !ok
@@ -739,6 +750,8 @@ export class Engine {
   private async close(): Promise<void> {
     await this.initialized?.catch(() => {})
     for (const probe of this.probes) probe.kill('SIGKILL')
+    this.installing?.abort.abort()
+    await this.installing?.done.catch(() => {})
     await this.monitors.close()
     await this.stop()
     process.off('exit', this.killOnExit)
@@ -830,6 +843,60 @@ export class Engine {
     } finally {
       this.probes.delete(run.child)
     }
+  }
+
+  /** Whether there is an FFmpeg this engine can use, and what it could install if not. */
+  async ffmpegStatus(): Promise<FfmpegStatus> {
+    const ffmpeg = this.binaries.ffmpeg
+    // A path the user set by hand would win again at the next launch, so installing would not help.
+    const chosen = this.opts.binaries?.ffmpeg ?? process.env.COIL_FFMPEG
+    const offered = canInstallFfmpeg() && !chosen && (!ffmpeg || ffmpeg !== installedFfmpeg(this.stateDir))
+    const base = {
+      minimum: MIN_FFMPEG_MAJOR,
+      ...(offered ? { offer: { version: FFMPEG_BUILD.version, bytes: FFMPEG_BUILD.bytes } } : {})
+    }
+    if (!ffmpeg) return { state: 'missing', ...base }
+    try {
+      const { version, major } = await probeFfmpeg(ffmpeg)
+      if (major < MIN_FFMPEG_MAJOR) return { state: 'old', version, ...base }
+      const complete = existsSync(ffprobeBeside(ffmpeg))
+      return { state: complete ? 'ready' : 'broken', version, ...base }
+    } catch {
+      return { state: 'broken', ...base }
+    }
+  }
+
+  /**
+   * Install the pinned FFmpeg build and use it from here on, without a restart. Only while nothing
+   * runs: a pipeline must not have some workers on one build and some on another.
+   */
+  async installFfmpeg(onProgress: (progress: FfmpegInstall) => void): Promise<void> {
+    if (this.installing) throw new InstallError('FFmpeg is already being installed.')
+    if (this.shutdownTask) throw new InstallError('Coil is closing.')
+    if (this.status !== 'idle') throw new InstallError('Stop the pipeline before installing FFmpeg.')
+    if (!(await this.ffmpegStatus()).offer)
+      throw new InstallError('Coil cannot install FFmpeg on this computer.')
+    // Looking took a moment: ask again what may have changed meanwhile.
+    if (this.installing || this.shutdownTask) throw new InstallError('FFmpeg was not installed.')
+    const abort = new AbortController()
+    const done = this.fetchFfmpeg(abort.signal, onProgress).finally(() => (this.installing = null))
+    this.installing = { abort, done }
+    return done
+  }
+
+  private async fetchFfmpeg(
+    signal: AbortSignal,
+    onProgress: (progress: FfmpegInstall) => void
+  ): Promise<void> {
+    const ffmpeg = await installFfmpeg({ stateDir: this.stateDir, signal, onProgress })
+    try {
+      await probeFfmpeg(ffmpeg)
+    } catch {
+      throw new InstallError('FFmpeg was installed, but Windows did not let it run.')
+    }
+    if (this.status !== 'idle') return // Used from the next launch.
+    this.binaries.ffmpeg = ffmpeg
+    this.logs.write('engine', 'engine', `installed FFmpeg ${FFMPEG_BUILD.version}`)
   }
 
   /** The cameras, capture cards and audio inputs on this computer that a capture input can use. */

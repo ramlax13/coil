@@ -42,7 +42,11 @@ file ── source worker ► │ src/file                                 ├�
 
 ## Quick start
 
-Use Node.js 22.12 or newer with `ffmpeg` and `ffprobe` from the same build on PATH. A full build
+**Using the Windows ZIP?** Open **Coil.exe** and press **Install FFmpeg** if it asks. The
+[first-run guide](docs/windows-preview.md) covers the rest. The steps below are for building from source.
+
+Use Node.js 22.12 or newer with `ffmpeg` and `ffprobe` 8 or newer from the same build on PATH. On Windows,
+`winget install --id Gyan.FFmpeg --exact` installs both, and the editor can also install its own copy. A full build
 with libx264, SRT, libx265, drawtext and zscale covers the widest range of blocks. Preflight checks
 the selected pipeline and local capabilities. Confirm remote destinations separately.
 
@@ -117,14 +121,14 @@ part of the document.
 The editor is served on `127.0.0.1` only and its address carries an access token, so other machines and other
 websites cannot reach it.
 
-To build a folder you can copy to another Windows machine (no installer yet; that machine still needs ffmpeg):
+To build a folder you can copy to another Windows machine (no installer yet):
 
 ```bash
 npm run package
 ```
 
 The unsigned app is in `apps/desktop/release/win-unpacked`. Keep the folder together. MediaMTX is
-included. The target machine needs FFmpeg and FFprobe. Use `npm run test:package:windows` to
+included. If the target machine has no FFmpeg, Coil offers to install it. Use `npm run test:package:windows` to
 build and exercise the unpacked executable on a Windows desktop.
 
 From a clean commit, `npm run preview:windows` builds the unsigned x64 ZIP, a source ZIP from the
@@ -398,5 +402,6 @@ same licence.
 
 Coil runs FFmpeg and MediaMTX as separate programs. The Windows preview includes MediaMTX and
 its MIT licence in `resources/binaries`. A source checkout obtains it with `npm run fetch-binaries`.
-Supply the FFmpeg and FFprobe command-line tools on PATH. See `build.json` in the Windows ZIP for
+FFmpeg is not included: Coil uses the one on PATH, or downloads a pinned build from its own publisher when you
+press **Install FFmpeg**. See `build.json` in the Windows ZIP for
 the commit, component inventory and matching source archive.

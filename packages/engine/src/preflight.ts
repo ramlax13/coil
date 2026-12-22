@@ -20,8 +20,8 @@ export interface FfmpegInfo {
   devices: Set<string>
 }
 
-/** Oldest ffmpeg major version the generated commands are known to work with. */
-export const MIN_FFMPEG_MAJOR = 6
+/** Oldest ffmpeg major version the generated commands are tested with. Do not lower it without a full run. */
+export const MIN_FFMPEG_MAJOR = 8
 
 const run = (cmd: string, args: string[]): Promise<string> =>
   new Promise((resolve, reject) => {

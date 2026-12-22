@@ -7,7 +7,7 @@ contribution you agree that it is licensed under those terms.
 
 ## Setup
 
-You need Node.js 22.12 or newer and `ffmpeg` (with `ffprobe`) on your PATH. New to the project? Read
+You need Node.js 22.12 or newer and `ffmpeg` 8 or newer (with `ffprobe`) on your PATH. New to the project? Read
 [docs/handoff.md](docs/handoff.md) first.
 
 ```bash

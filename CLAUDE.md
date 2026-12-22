@@ -43,8 +43,8 @@ milestones.
 - **Recording preflight (§14.23).** Use `reviewPlan` for the editor's commands and diff so they reflect
   the same file headers as the warnings. Only publish new file information after reconciliation.
   Never substitute silence for an explicit missing track or require a source probe to stop a worker.
-- **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer, a bundled
-  ffmpeg, code signing.
+- **Next:** `docs/backlog.md`, which opens with a suggested order. For the app itself: an installer and code
+  signing.
 - **When a feature is finished**, write it down in the same commit: a dated subsection in design §14 (built,
   measured, tested, not tested, limits), the backlog, the README, a rule here if one was learned, and
   `docs/handoff.md` if the project's state, an open decision or a convention changed.
@@ -87,6 +87,7 @@ PipelineDoc ──compile──► RunPlan ──diff against running──► s
 | `packages/engine/src/failover.ts`         | Pure timing rule of a Backup switch: when to leave a source, when to return                |
 | `packages/engine/src/run.ts`              | Pure rule of which blocks are off (held outputs, stopped blocks) and the plan without them |
 | `packages/engine/src/probe.ts`            | Lists a source's tracks with ffprobe, on arguments the input block builds                  |
+| `packages/engine/src/ffmpeg-install.ts`   | Downloads, verifies and unpacks the pinned FFmpeg build (Windows x64)                      |
 | `packages/engine/src/devices.ts`          | Lists this computer's cameras and audio inputs (DirectShow, Windows only)                  |
 | `packages/engine/src/engine.ts`           | `Engine`: apply / plan / preflight / stop / snapshot / probeSource                         |
 | `packages/engine/src/cli.ts`              | `coil` command line                                                                        |
@@ -203,6 +204,12 @@ These come from measured failures (design §13). Do not "simplify" them away.
   block's `probe()` returns the ffprobe input arguments, and the reply is a parsed track list or a redacted
   error string. A block whose source serves one reader at a time marks its probe `exclusive`, and the engine
   refuses it while the pipeline is reading that source.
+- **Coil installs one FFmpeg build, pinned in `packages/engine/src/ffmpeg-install.ts`.** The address, size and
+  SHA-256 are constants there; `ffmpeg.install` takes no parameters, and nothing is unpacked before the checksum
+  matches. The installed copy goes before PATH and after `COIL_FFMPEG`. To change the build, check the SHA-256 in
+  two places and run the integration suite with it.
+- **FFmpeg 8 is the oldest accepted** (`MIN_FFMPEG_MAJOR`), because nothing older is tested. Lower it only after a
+  full integration run on that version.
 - **The host API never returns a secret's value and never accepts a command to run.** A UI can set a key and
   learn which ids have values. `ingest.address` and `listener.address` are the two deliberate exceptions: each
   shows the user their own key, for the one block they ask about, so they can paste it into an encoder or a

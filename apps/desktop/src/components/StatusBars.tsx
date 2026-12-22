@@ -145,6 +145,83 @@ export function DiagnosticsBar() {
   )
 }
 
+/** Problems a more complete FFmpeg build would solve. */
+const BUILD_PROBLEMS = new Set([
+  'preflight.enhancedRtmp',
+  'preflight.encoderMissing',
+  'preflight.filterMissing',
+  'preflight.protocolMissing'
+])
+
+const megabytes = (bytes: number): string => `${Math.round(bytes / 1e6)} MB`
+
+/** Without FFmpeg nothing can start, so say so before anything is built, and offer to fix it. */
+export function FfmpegBar() {
+  const ffmpeg = useStore((s) => s.ffmpeg)
+  const connected = useStore((s) => s.connected)
+  const idle = useStore((s) => (s.snapshot?.status ?? 'idle') === 'idle')
+  const lacking = useStore((s) => s.plan?.diagnostics.some((d) => BUILD_PROBLEMS.has(d.code)) ?? false)
+  const install = useStore((s) => s.installFfmpeg)
+  if (!connected || !ffmpeg) return null
+  const { state, version, minimum, offer, install: running, error } = ffmpeg
+  if (state === 'ready' && !running && !(lacking && offer)) return null
+
+  const problem = {
+    missing: 'Coil needs FFmpeg to handle video, and it was not found on this computer.',
+    old: `Coil needs FFmpeg ${minimum} or newer. This computer has ${version ?? 'an older version'}.`,
+    broken: 'The FFmpeg on this computer is incomplete or does not run.',
+    ready: 'The FFmpeg on this computer lacks something this pipeline needs.'
+  }[state]
+  const percent = running && offer ? Math.floor((running.received / offer.bytes) * 100) : 0
+
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-100"
+    >
+      {running ? (
+        <>
+          <span className="font-semibold">
+            {running.phase === 'downloading' ? `Downloading FFmpeg: ${percent}%` : 'Unpacking FFmpeg…'}
+          </span>
+          <progress
+            aria-label="FFmpeg download"
+            className="h-2 w-48"
+            max={100}
+            value={running.phase === 'downloading' ? percent : 100}
+          />
+        </>
+      ) : (
+        <>
+          <span className="font-semibold">{problem}</span>
+          {offer ? (
+            <>
+              <button
+                type="button"
+                disabled={!idle}
+                className="rounded bg-amber-200 px-3 py-1 font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                onClick={() => void install()}
+              >
+                {error ? 'Try again' : 'Install FFmpeg'}
+              </button>
+              <span className="text-amber-200/80">
+                {idle
+                  ? `Downloads FFmpeg ${offer.version} (${megabytes(offer.bytes)}) from the gyan.dev builds on GitHub, for Coil only.`
+                  : 'Stop the pipeline first.'}
+              </span>
+            </>
+          ) : (
+            <span className="text-amber-200/80">
+              Install FFmpeg {minimum} or newer with FFprobe, then restart Coil.
+            </span>
+          )}
+          {error && <span className="basis-full text-red-300">{error}</span>}
+        </>
+      )}
+    </div>
+  )
+}
+
 const TOAST_LOOK = {
   info: 'border-sky-700 bg-sky-950 text-sky-100',
   warning: 'border-amber-700 bg-amber-950 text-amber-100',

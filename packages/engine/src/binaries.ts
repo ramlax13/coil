@@ -86,11 +86,13 @@ export interface BinaryPaths {
  */
 export function resolveBinaries(
   explicit: BinaryPaths = {},
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  /** The FFmpeg Coil installed itself. It goes before PATH, whose copy was missing or unsuitable. */
+  installed?: string
 ): BinaryPaths {
   const here = dirname(fileURLToPath(import.meta.url))
   const out: BinaryPaths = {}
-  const ffmpeg = which(explicit.ffmpeg ?? env.COIL_FFMPEG ?? 'ffmpeg', env)
+  const ffmpeg = which(explicit.ffmpeg ?? env.COIL_FFMPEG ?? installed ?? 'ffmpeg', env)
   if (ffmpeg) out.ffmpeg = followLauncher(ffmpeg)
   const named = explicit.mediamtx ?? env.COIL_MEDIAMTX
   const mediamtx = named

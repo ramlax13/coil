@@ -2,8 +2,17 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { hasErrors, HostMethods, NodeIdSchema } from '@coil/schema'
-import type { HostEvent, HostMethod, HostParams, HostResult, PreviewSink } from '@coil/schema'
+import type {
+  FfmpegInstall,
+  FfmpegStatus,
+  HostEvent,
+  HostMethod,
+  HostParams,
+  HostResult,
+  PreviewSink
+} from '@coil/schema'
 import type { Engine } from '../engine'
+import { InstallError } from '../ffmpeg-install'
 
 /** Where secret values live. The host never hands values back to a UI; it only uses them to run pipelines. */
 export interface SecretStore {
@@ -69,6 +78,8 @@ function lanAddress(): string {
 export class HostService {
   private readonly listeners = new Set<(event: HostEvent) => void>()
   private readonly docPath: string
+  private install: FfmpegInstall | null = null
+  private installError: string | null = null
   private readonly stopListening: () => void
 
   constructor(private readonly opts: HostServiceOptions) {
@@ -191,10 +202,49 @@ export class HostService {
 
     'listener.address': ({ nodeId }) => this.opts.engine.activeListenerAddress(nodeId, lanAddress),
 
+    'ffmpeg.status': () => this.ffmpegStatus(),
+
+    'ffmpeg.install': async () => {
+      if (!this.install) {
+        this.install = { phase: 'downloading', received: 0 }
+        this.installError = null
+        void this.runInstall()
+      }
+      return this.ffmpegStatus()
+    },
+
     'devices.list': () => this.opts.engine.listDevices(),
 
     'source.probe': ({ nodeId, type, config }) =>
       this.opts.engine.probeSource(type, config, this.opts.secrets.all(), nodeId)
+  }
+
+  private async ffmpegStatus(): Promise<FfmpegStatus> {
+    const status = await this.opts.engine.ffmpegStatus()
+    return {
+      ...status,
+      ...(this.install ? { install: this.install } : {}),
+      ...(this.installError ? { error: this.installError } : {})
+    }
+  }
+
+  private async runInstall(): Promise<void> {
+    // What is there now does not change until the end, so it is looked at once and not per report.
+    const before = await this.opts.engine.ffmpegStatus()
+    let told = 0
+    try {
+      await this.opts.engine.installFfmpeg((install) => {
+        this.install = install
+        const now = Date.now()
+        if (install.phase === 'downloading' && now - told < 250) return
+        told = now
+        this.emit({ type: 'ffmpeg', status: { ...before, install } })
+      })
+    } catch (err) {
+      this.installError = err instanceof InstallError ? err.message : 'FFmpeg could not be installed.'
+    }
+    this.install = null
+    this.emit({ type: 'ffmpeg', status: await this.ffmpegStatus() })
   }
 
   private readDoc(): unknown {
