@@ -5,24 +5,48 @@
   </picture>
 </h1>
 
-Build a live video pipeline from blocks. Take a contribution feed over SRT, keep an RTMP standby ready,
-encode once and send the program to several destinations. Each sender has its own supervisor, so a
-destination that stops responding can reconnect while the others keep running.
+Coil is a visual toolbox for live video. Connect blocks to bring a stream in, change it, and send it out in
+the formats you need: convert between protocols, re-encode, sort out the audio, add graphics, and feed several
+destinations at once. FFmpeg does the media work, and you never have to write its commands.
 
-> **Windows alpha for lab evaluation.** If you have the x64 ZIP, follow the
-> [first-run guide](docs/windows-preview.md). Read the [release notes](docs/releases/2.0.0-alpha.0.md)
-> for measured switch times. To build it yourself, see [Quick start](#quick-start).
-> Failover can include a visible pause or slate. Confirm picture and sound at the actual receivers
-> and keep an independent backup path. See [verified coverage](docs/handoff.md)
-> and [runtime design](docs/design/0001-runtime-architecture.md) for current limits.
+![Coil on Windows. One 1080i UDP feed is deinterlaced, then split into a 1080p version with a logo and level sound, and a vertical version with a title. They go to SRT receivers, a recording, a UDP feed and a web stream](docs/one-feed-many-formats.png)
 
-![Coil on Windows showing the selected amber standby path, moving test card and stereo levels](docs/failover-rehearsal.png)
+_One 1080i feed with two languages becomes a 1080p version and a vertical H.265 version, sent four ways. The
+signal is generated. [Open this pipeline](examples/one-feed-many-formats.json)._
 
-**Watch a switch in the editor.** After [setup](#quick-start), run `npm run desktop`. On an empty
-canvas choose **Load failover demo** and press **Start**. When both sources are ready, press
-**Cut main**. Watch the green route give way to amber and the colour bars change to a moving card.
-Press **Restore main** to see the four-second return hold. The [sample](examples/failover-rehearsal.json)
-uses two generated signals and a passive alarm. It opens no capture device and sends nothing off the machine.
+> **Windows alpha, for testing away from air.** Download the x64 ZIP from
+> [Releases](https://github.com/ramlax13/coil/releases) and follow the [first-run guide](docs/windows-preview.md).
+> The app is unsigned, and long-running stability is not established yet. See the
+> [release notes](docs/releases/2.0.0-alpha.0.md) for what has been measured and what has not.
+
+## What you can do with it
+
+- **Convert between protocols.** Take in SRT, RTMP, RTSP, HLS, MPEG-TS over UDP or multicast, files, cameras,
+  capture cards or a screen. Send out SRT, RTMP, RTSP or UDP, write HLS, or record. With nothing to change in
+  the picture or sound, the stream is repackaged without re-encoding.
+- **Change the format.** Set resolution, frame rate, bitrate and H.264 or H.265, on the CPU or a GPU.
+  Deinterlace 1080i, convert HDR to SDR, or cut a vertical version from a wide picture.
+- **Sort out the audio.** Pick, reorder and label language tracks. Take a stereo pair from a multi-channel feed,
+  put a one-sided microphone on both sides, swap left and right, set loudness, or fix lip sync.
+- **Add graphics and adjust the picture.** Logos, text, a clock, colour controls and 3D LUTs.
+- **Send different versions to different places.** One source can feed several encoders, and each encoder several
+  destinations. If one destination stops responding, it reconnects by itself while the others carry on.
+- **See and hear every step.** Select a block for a live picture, true-peak meters and loudness. **Preview** runs
+  everything with the outputs held, so you can check before anything is sent.
+- **Prepare for a lost source.** Show a slate, switch to a backup, or raise an alarm on a black, frozen or silent
+  stream. A switch can include a visible pause.
+
+Some routes to start from:
+
+| You have                                     | You need                                       | Blocks                                                             |
+| -------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------ |
+| A multicast feed on the local network        | The same stream over SRT                       | UDP / multicast in → SRT destination                               |
+| OBS sending one stream                       | Twitch, YouTube and a recording                | RTMP ingest → Encoder → two RTMP destinations and Record to folder |
+| A 1080i feed with commentary on channels 3–4 | 1080p with that commentary as the stereo sound | Input → Deinterlace → Audio channels → Encoder → output            |
+| A wide program                               | A vertical version with a logo                 | Input → Crop → Image overlay → Encoder → output                    |
+| A feed with English and Spanish tracks       | One language per platform                      | Input → Encoder → two RTMP destinations, each with its own track   |
+
+Every block is listed under [Blocks](#blocks), and [examples/](examples/) has complete pipelines.
 
 ## How it works
 
@@ -60,19 +84,7 @@ npm run fetch-binaries
 
 `fetch-binaries` downloads the pinned MediaMTX release and verifies its SHA-256 before unpacking it.
 
-### Try a live failure
-
-```bash
-npm run demo:contribution
-```
-
-Coil generates two moving test signals, cuts the SRT main feed and brings it back. Three local
-receivers measure the switch to the RTMP backup, check the picture and reference tone, and inspect
-UDP transport continuity. No accounts or capture devices are needed. Use `-- --profile 360p` on
-a smaller machine or `-- --primary udp` to rehearse UDP source loss. For a staffed test, start with
-[the example pipeline](examples/windows-contribution.json) and the [operator guide](docs/windows-contribution.md).
-
-### Open the desktop editor
+### Open the editor
 
 ```bash
 npm run desktop
@@ -144,6 +156,25 @@ npm run engine -- run examples/file-to-hls.json
 ```
 
 Press Ctrl+C to stop. Every process the engine started is stopped with it.
+
+### Try losing a source
+
+On an empty canvas choose **Load failover demo** and press **Start**. When both sources are ready, press
+**Cut main**. Watch the green route give way to amber and the colour bars change to a moving card.
+Press **Restore main** to see the four-second return hold. The [sample](examples/failover-rehearsal.json)
+uses two generated signals and a passive alarm. It opens no capture device and sends nothing off the machine.
+
+There is also a measured version for the command line:
+
+```bash
+npm run demo:contribution
+```
+
+Coil generates two moving test signals, cuts the SRT main feed and brings it back. Three local
+receivers measure the switch to the RTMP backup, check the picture and reference tone, and inspect
+UDP transport continuity. No accounts or capture devices are needed. Use `-- --profile 360p` on
+a smaller machine or `-- --primary udp` to rehearse UDP source loss. For a staffed test, start with
+[the example pipeline](examples/windows-contribution.json) and the [operator guide](docs/windows-contribution.md).
 
 ## The engine CLI
 

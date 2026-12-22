@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 1,
+  "id": "one-feed-many-formats",
+  "name": "One feed, many formats",
+  "nodes": [
+    {
+      "id": "feed",
+      "type": "input.udp",
+      "label": "1080i feed",
+      "position": {
+        "x": 0,
+        "y": 215
+      },
+      "config": {
+        "port": 5000,
+        "exposure": "local",
+        "audioTracks": "eng, spa"
+      }
+    },
+    {
+      "id": "deinterlace",
+      "type": "filter.deinterlace",
+      "position": {
+        "x": 250,
+        "y": 215
+      },
+      "config": {
+        "rate": "frame"
+      }
+    },
+    {
+      "id": "logo",
+      "type": "filter.image",
+      "label": "Logo",
+      "position": {
+        "x": 500,
+        "y": 80
+      },
+      "config": {
+        "path": "C:/videos/logo.png",
+        "position": "top-left",
+        "widthPercent": 14
+      }
+    },
+    {
+      "id": "loudness",
+      "type": "filter.loudness",
+      "position": {
+        "x": 750,
+        "y": 80
+      },
+      "config": {
+        "target": -23
+      }
+    },
+    {
+      "id": "wide",
+      "type": "process.encode",
+      "label": "Wide 1080p",
+      "position": {
+        "x": 1000,
+        "y": 80
+      },
+      "config": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 29.97,
+        "videoBitrateKbps": 6000
+      }
+    },
+    {
+      "id": "crop",
+      "type": "filter.crop",
+      "label": "Vertical crop",
+      "position": {
+        "x": 500,
+        "y": 350
+      },
+      "config": {
+        "aspect": "9:16",
+        "keep": "center"
+      }
+    },
+    {
+      "id": "title",
+      "type": "filter.text",
+      "label": "Title",
+      "position": {
+        "x": 750,
+        "y": 350
+      },
+      "config": {
+        "text": "Live now",
+        "position": "bottom-center",
+        "sizePercent": 6
+      }
+    },
+    {
+      "id": "vertical",
+      "type": "process.encode",
+      "label": "Vertical",
+      "position": {
+        "x": 1000,
+        "y": 350
+      },
+      "config": {
+        "width": 720,
+        "height": 1280,
+        "fps": 29.97,
+        "videoCodec": "hevc",
+        "videoBitrateKbps": 2000,
+        "preset": "ultrafast"
+      }
+    },
+    {
+      "id": "receivers",
+      "type": "output.srtListen",
+      "label": "SRT receivers",
+      "position": {
+        "x": 1250,
+        "y": -70
+      },
+      "config": {
+        "port": 8890,
+        "exposure": "local",
+        "streamKey": {
+          "$secret": "receiver_key"
+        }
+      }
+    },
+    {
+      "id": "recording",
+      "type": "output.record",
+      "label": "Recording",
+      "position": {
+        "x": 1250,
+        "y": 80
+      },
+      "config": {
+        "dir": "C:/videos/recordings",
+        "audioTracks": "all",
+        "audioLanguages": "eng, spa"
+      }
+    },
+    {
+      "id": "multicast",
+      "type": "output.udp",
+      "label": "UDP feed",
+      "position": {
+        "x": 1250,
+        "y": 230
+      },
+      "config": {
+        "host": "127.0.0.1",
+        "port": 5010,
+        "audioTracks": "2, 1",
+        "audioLanguages": "spa, eng"
+      }
+    },
+    {
+      "id": "web",
+      "type": "output.hls",
+      "label": "Vertical web",
+      "position": {
+        "x": 1250,
+        "y": 380
+      },
+      "config": {
+        "dir": "C:/videos/web",
+        "audioTrack": 2
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "feed",
+      "target": "deinterlace"
+    },
+    {
+      "id": "e2",
+      "source": "deinterlace",
+      "target": "logo"
+    },
+    {
+      "id": "e3",
+      "source": "logo",
+      "target": "loudness"
+    },
+    {
+      "id": "e4",
+      "source": "loudness",
+      "target": "wide"
+    },
+    {
+      "id": "e5",
+      "source": "deinterlace",
+      "target": "crop"
+    },
+    {
+      "id": "e6",
+      "source": "crop",
+      "target": "title"
+    },
+    {
+      "id": "e7",
+      "source": "title",
+      "target": "vertical"
+    },
+    {
+      "id": "e8",
+      "source": "wide",
+      "target": "receivers"
+    },
+    {
+      "id": "e9",
+      "source": "wide",
+      "target": "recording"
+    },
+    {
+      "id": "e10",
+      "source": "wide",
+      "target": "multicast"
+    },
+    {
+      "id": "e11",
+      "source": "vertical",
+      "target": "web"
+    }
+  ]
+}
