@@ -31,8 +31,8 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **Endurance evidence** has an offline [report check](windows-contribution.md#read-the-result).
   The default is twelve hours. **No twelve-hour run has passed yet.** The owner chose on 2026-12-21 to
   release the alpha first. Keep the original exit code and report with the tested commit (§14.27).
-- An installer, a bundled FFmpeg and signing remain open. Running from source requires Node.js
-  and FFmpeg. An unpacked Windows build needs FFmpeg and FFprobe on the target machine.
+- An installer and signing remain open. Running from source requires Node.js and FFmpeg 8 or newer.
+  The Windows app offers to install a pinned FFmpeg when it finds none it can use (§14.29).
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.
 - Development and the new receiver measurements used Windows. GitHub Actions also covers Linux.
 
@@ -51,7 +51,7 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 ## Set up a machine
 
 1. Node.js 22.12 or newer (Electron 45 requires it; development used Node 26).
-2. `ffmpeg` and `ffprobe` on PATH. Development used the gyan.dev **full** build of ffmpeg 8.0. A smaller build
+2. `ffmpeg` and `ffprobe` 8 or newer on PATH. Development used the gyan.dev **full** build of ffmpeg 8.0. A smaller build
    works for the blocks it supports; anything missing is reported before a pipeline starts.
 3. `npm ci`, then `npm run fetch-binaries` (downloads MediaMTX v1.21.2 into `.binaries/` and checks its
    SHA-256).
@@ -120,14 +120,14 @@ optional follow-up work.
 
 ## Decisions waiting for the owner
 
-| Decision                  | Why it is waiting                                                                                                                                                                                 |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Build a Windows installer | It is configured in `apps/desktop/package.json`, but building one downloads electron-builder's packaging tools, and that download was never approved                                              |
-| Which ffmpeg to bundle    | The full builds are GPL, which puts a source-offer duty on anyone distributing the app. An LGPL build lacks libx264 and libx265                                                                   |
-| Code signing              | Needs a certificate, which costs money. An unsigned installer shows a SmartScreen warning                                                                                                         |
-| The order of the backlog  | [backlog.md](backlog.md) opens with a suggested order. It is a suggestion; nothing is scheduled                                                                                                   |
-| Checking the name Coil    | Nobody has searched trademarks, domains or package names for it. A payments company used the name Coil until 2023, outside video                                                                  |
-| A contributor agreement   | AGPL keeps the option of selling other licences only while one party owns all the copyright. Before accepting outside code, decide whether contributors sign an agreement that allows relicensing |
+| Decision                  | Why it is waiting                                                                                                                                                                                                                       |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build a Windows installer | It is configured in `apps/desktop/package.json`, but building one downloads electron-builder's packaging tools, and that download was never approved                                                                                    |
+| Bundling ffmpeg           | Settled for now: the owner chose an install button on 2026-12-21 (§14.29). Bundling a GPL build would add a duty to offer the matching source                                                                                           |
+| Code signing              | SignPath Foundation is free for open source, but asks for an earlier release and some reputation. Azure Artifact Signing costs about $10 a month and shows an individual's legal name. Neither removes the SmartScreen warning at first |
+| The order of the backlog  | [backlog.md](backlog.md) opens with a suggested order. It is a suggestion; nothing is scheduled                                                                                                                                         |
+| Checking the name Coil    | Nobody has searched trademarks, domains or package names for it. A payments company used the name Coil until 2023, outside video                                                                                                        |
+| A contributor agreement   | AGPL keeps the option of selling other licences only while one party owns all the copyright. Before accepting outside code, decide whether contributors sign an agreement that allows relicensing                                       |
 
 ## How work is done here
 

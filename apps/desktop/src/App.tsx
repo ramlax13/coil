@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { Canvas } from './components/Canvas'
 import { Inspector } from './components/Inspector'
 import { Palette } from './components/Palette'
-import { ChangesBar, DiagnosticsBar, HoldBar, Toasts } from './components/StatusBars'
+import { ChangesBar, DiagnosticsBar, FfmpegBar, HoldBar, Toasts } from './components/StatusBars'
 import { Toolbar } from './components/Toolbar'
 import { OutputStrip } from './components/Operations'
 import { RehearsalBar } from './components/Rehearsal'
@@ -28,6 +28,7 @@ export function App() {
     <ReactFlowProvider>
       <div className="flex h-full flex-col">
         <Toolbar />
+        <FfmpegBar />
         <OutputStrip />
         <HoldBar />
         <ChangesBar />

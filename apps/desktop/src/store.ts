@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import type {
   CaptureDevices,
   EngineSnapshot,
+  FfmpegStatus,
   HostEvent,
   LogLine,
   PlanReply,
@@ -41,6 +42,8 @@ interface State {
   snapshot: EngineSnapshot | null
   /** Latest dry run of the canvas: diagnostics, and what applying it would change. */
   plan: PlanReply | null
+  /** Whether the engine has a usable FFmpeg, and how an install is going. */
+  ffmpeg: FfmpegStatus | null
   secretIds: string[]
   secretsPersist: boolean
   busy: 'applying' | 'stopping' | 'switching' | null
@@ -80,6 +83,7 @@ interface State {
   listDevices: () => Promise<CaptureDevices>
   /** Ask an input's source what tracks it holds, using the settings as they are in the form. */
   probeSource: (nodeId: string, blockType: string, config: Record<string, unknown>) => Promise<ProbeReply>
+  installFfmpeg: () => Promise<void>
   setMonitorOn: (on: boolean) => void
   toast: (severity: Toast['severity'], message: string) => void
   dismissToast: (id: number) => void
@@ -150,6 +154,10 @@ export const useStore = create<State>((set, get) => {
       Object.assign(patch, { meta: doc.meta, nodes: doc.nodes, edges: doc.edges, loaded: true })
     }
     set(patch)
+    client
+      .call('ffmpeg.status', {})
+      .then((ffmpeg) => generation === connectionGeneration && set({ ffmpeg }))
+      .catch(fail('Could not check FFmpeg'))
     await replan()
   }
 
@@ -179,6 +187,15 @@ export const useStore = create<State>((set, get) => {
       case 'alert':
         get().toast(event.severity, event.message)
         break
+      case 'ffmpeg': {
+        const finished = get().ffmpeg?.install && !event.status.install
+        set({ ffmpeg: event.status })
+        if (finished && !event.status.error) {
+          get().toast('info', 'FFmpeg is installed.')
+          void replan()
+        }
+        break
+      }
       case 'secrets':
         set({ secretIds: event.secretIds })
         void replan()
@@ -196,6 +213,7 @@ export const useStore = create<State>((set, get) => {
     selectedId: null,
     snapshot: null,
     plan: null,
+    ffmpeg: null,
     secretIds: [],
     secretsPersist: false,
     busy: null,
@@ -431,6 +449,14 @@ export const useStore = create<State>((set, get) => {
         return await client.call('source.probe', { nodeId, type: blockType, config })
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Could not reach the engine' }
+      }
+    },
+
+    async installFfmpeg() {
+      try {
+        set({ ffmpeg: await client.call('ffmpeg.install', {}) })
+      } catch (err) {
+        fail('Could not install FFmpeg')(err)
       }
     },
 

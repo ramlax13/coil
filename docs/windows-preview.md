@@ -10,10 +10,8 @@ A green sender indicates local activity. Confirm delivery at each receiver.
 
 ## Before you start
 
-1. Use a Windows x64 test machine. Install FFmpeg and FFprobe from the same
-   build on PATH. Choose a build with libx264, AAC and SRT. In a new PowerShell
-   window, check that both `ffmpeg -version` and `ffprobe -version` work.
-   The ZIP includes Electron and MediaMTX. No Node.js installation is needed.
+1. Use a Windows x64 test machine. The ZIP includes everything except FFmpeg,
+   which Coil can install for you (see below). Node.js is not needed.
 2. In the download folder, run `Get-FileHash .\Coil-*-win-x64.zip -Algorithm SHA256`.
    Match the whole hash to the entry in SHA256SUMS.txt from a trusted source.
    The hash checks file integrity. This preview has no publisher signature.
@@ -22,6 +20,28 @@ A green sender indicates local activity. Confirm delivery at each receiver.
 3. Choose **Extract All** into a new local folder. Keep the folder together.
    Open **Coil.exe**. Save a copy of any existing pipeline before editing.
    For the first rehearsal, use a fresh Windows test account or an empty canvas.
+4. Windows may show "Windows protected your PC", because this preview is unsigned
+   and new. If the hash matched and your policy allows it, choose **More info**,
+   then **Run anyway**. On Windows 11, Smart App Control can block unsigned apps
+   with no such choice. Use another test machine then. Leave the protection on.
+
+## Install FFmpeg
+
+Coil runs FFmpeg to handle video. It needs version 8 or newer.
+
+If Coil finds none, a bar at the top offers **Install FFmpeg**. Press it once.
+Coil downloads FFmpeg 9.1 (119 MB) from the gyan.dev builds on GitHub, checks it
+against a known SHA-256 and keeps it in its own folder. It needs no administrator
+rights and changes nothing for other programs. No restart is needed.
+
+To install it yourself, for example where downloads are managed, run this in
+PowerShell, then close Coil and open it again:
+
+    winget install --id Gyan.FFmpeg --exact
+
+Any other build works if ffmpeg.exe and ffprobe.exe are in the same folder on
+PATH and it includes libx264, AAC and SRT. Check it in a new PowerShell window
+with `ffmpeg -version` and `ffprobe -version`.
 
 ## Make your first cut
 
@@ -62,4 +82,5 @@ private URLs, customer recordings and unedited logs.
 
 Coil is distributed under AGPL-3.0-only. See LICENSE, THIRD-PARTY-NOTICES.txt
 and the notices beside the bundled components. The matching source archive
-is named in build.json. The project is at https://github.com/ramlax13/coil.
+is named in build.json. FFmpeg is a separate program under its own licence (GPL
+for this build), kept beside it after an install. The project is at https://github.com/ramlax13/coil.

@@ -1003,3 +1003,17 @@ A five-second look also found every picture, but made every start take more than
 **Tested.** The SRT ingest integration test now sends keyframes eight seconds apart.
 
 **Limits.** A source is on the slate until its next keyframe, so a sender with long intervals returns slowly. Two seconds is a good setting for a contribution encoder.
+
+### 14.29 Install FFmpeg from the app (2026-12-21)
+
+**Why.** The Windows ZIP told people to put FFmpeg on PATH, without saying how. Bundling a GPL build would make whoever distributes Coil offer the matching source of FFmpeg and every library in it.
+
+**Built.** The editor shows a bar when FFmpeg is missing, too old or broken, or lacks something the pipeline needs. **Install FFmpeg** downloads the gyan.dev 9.1 essentials build from its publisher's GitHub releases. `ffmpeg-install.ts` holds the address, size and SHA-256. Work happens in a side folder: download, compare, unpack `ffmpeg.exe`, `ffprobe.exe`, the licence and the notes with Windows' own `tar.exe`, then rename into `tools/ffmpeg-9.1` under the state folder. The engine uses the new copy at once. It goes before PATH, whose copy was not good enough, and after `COIL_FFMPEG`.
+
+The host API gained `ffmpeg.status` and `ffmpeg.install`. Neither takes a parameter, so a page cannot choose what is downloaded. An install is refused while a pipeline runs, and closing Coil abandons it.
+
+**Minimum version.** Preflight accepted FFmpeg 6, but no recorded test used anything before 8.0. It now requires 8. Builds from git carry no release number and are still accepted.
+
+**Tested.** Unit tests cover a changed, longer or shortened file, a refused, failed or stalled download, closing in the middle, an incomplete archive and a real zip. `node tools/desktop-smoke.mjs --install-ffmpeg` hides this computer's FFmpeg and drives the real app.
+
+**Limits.** Windows x64 only. There is no cancel button and no way to remove the copy from inside the app. A network that needs a proxy may block the download; the guide gives the `winget` command.

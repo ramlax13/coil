@@ -6,13 +6,15 @@
 //
 //   npm run build:desktop && node tools/desktop-smoke.mjs [--keep] [--screenshot <file.png>]
 //   node tools/desktop-smoke.mjs --exe <packaged app>     to check a packaged build instead
+//   … --install-ffmpeg     hide this computer's FFmpeg, press Install FFmpeg (a real 119 MB download)
+//                          and run every other check on the build it installed
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -23,7 +25,19 @@ const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : u
 const screenshotFile = option('--screenshot')
 // A packaged app is its own executable; from a checkout, Electron is pointed at the app folder.
 const packagedExe = option('--exe')
+const installFfmpeg = args.includes('--install-ffmpeg')
 const SECRET = 'smoke-test-key-7f3a91'
+
+/** The environment of a computer without FFmpeg: PATH loses every folder that holds one. */
+function withoutFfmpeg(env) {
+  const rest = { ...env }
+  delete rest.COIL_FFMPEG
+  const name = Object.keys(rest).find((key) => key.toUpperCase() === 'PATH')
+  const folders = rest[name].split(delimiter)
+  rest[name] = folders.filter((dir) => dir && !existsSync(join(dir, 'ffmpeg.exe'))).join(delimiter)
+  return rest
+}
+const appEnv = installFfmpeg ? withoutFfmpeg(process.env) : process.env
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const log = (line) => console.log(`[desktop-smoke] ${line}`)
@@ -56,7 +70,7 @@ async function launch(workDir) {
   const debugPort = await freePort()
   const [command, appArgs] = packagedExe ? [packagedExe, []] : [electron, [appDir]]
   const child = spawn(command, [...appArgs, `--remote-debugging-port=${debugPort}`], {
-    env: { ...process.env, COIL_DESKTOP_DIR: workDir },
+    env: { ...appEnv, COIL_DESKTOP_DIR: workDir },
     stdio: ['ignore', 'inherit', 'inherit']
   })
   let exited = false
@@ -238,6 +252,25 @@ try {
     const shot = await app.send('Page.captureScreenshot', { format: 'png' })
     writeFileSync(screenshotFile + suffix, Buffer.from(shot.data, 'base64'))
   }
+
+  if (installFfmpeg) {
+    await waitFor('the offer to install FFmpeg', () => enabled('Install FFmpeg'))
+    check((await app.rpc('ffmpeg.status')).state === 'missing', 'a computer without FFmpeg is told so')
+    await screenshot('.no-ffmpeg.png')
+    await click('Install FFmpeg')
+    await waitFor('download progress', () => app.evaluate(`!!document.querySelector('progress')`))
+    await screenshot('.installing.png')
+    const done = await waitFor(
+      'FFmpeg to be installed',
+      async () => {
+        const status = await app.rpc('ffmpeg.status')
+        return !status.install && status
+      },
+      15 * 60_000
+    )
+    check(done.state === 'ready' && !done.error, `FFmpeg ${done.version} was installed and runs`)
+    await waitFor('the notice to go', async () => !(await enabled('Install FFmpeg')))
+  } else check(!(await enabled('Install FFmpeg')), 'nothing to install when FFmpeg is there')
 
   // The first run must offer a safe rehearsal, never automatically start one.
   await waitFor('local demo available', () => enabled('Load failover demo'))

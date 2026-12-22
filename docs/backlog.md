@@ -171,8 +171,9 @@ native file choosers and an unpacked packaged build.
 - An installer (NSIS on Windows, DMG on macOS, AppImage on Linux). The configuration is in
   `apps/desktop/package.json`; building one downloads electron-builder's packaging tools, and an unsigned
   installer triggers a SmartScreen warning
-- A bundled ffmpeg, so the app does not depend on what is on PATH. Needs a decision on which build: the full
-  builds are GPL
+- FFmpeg inside the download, for computers without internet access. **Install FFmpeg** (design §14.29) covers
+  the rest. Whoever distributes a GPL build must offer the matching source of FFmpeg and its libraries
+- Install FFmpeg on macOS and Linux, and a way to cancel it or remove the installed copy from the app
 - Code signing and auto-update. The icon exists (`apps/desktop/build/icon.ico`, design §14.18); the executable
   shows it once the build is allowed to edit it, which comes with signing
 - Keep streaming with the window closed (tray icon), instead of closing the window meaning quit

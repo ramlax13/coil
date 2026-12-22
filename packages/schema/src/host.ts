@@ -65,6 +65,29 @@ export type IngestAddress = z.infer<typeof IngestAddressSchema>
 
 const SecretId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 
+export const FfmpegInstallSchema = z.object({
+  phase: z.enum(['downloading', 'unpacking']),
+  /** Bytes downloaded so far. */
+  received: z.number()
+})
+export type FfmpegInstall = z.infer<typeof FfmpegInstallSchema>
+
+/** Whether this computer has an FFmpeg Coil can use, and the one Coil offers to install if not. */
+export const FfmpegStatusSchema = z.object({
+  state: z.enum(['ready', 'missing', 'old', 'broken']),
+  /** The version found, when one could be read. */
+  version: z.string().optional(),
+  /** Oldest major version that is accepted. */
+  minimum: z.number(),
+  /** What `ffmpeg.install` would fetch. Absent where Coil cannot install it or already has. */
+  offer: z.object({ version: z.string(), bytes: z.number() }).optional(),
+  /** Present while an install is running. */
+  install: FfmpegInstallSchema.optional(),
+  /** Why the last install did not finish. */
+  error: z.string().optional()
+})
+export type FfmpegStatus = z.infer<typeof FfmpegStatusSchema>
+
 /** Every host method: its parameters and its result. */
 export const HostMethods = {
   'state.get': { params: z.object({}), result: AppStateSchema },
@@ -125,6 +148,12 @@ export const HostMethods = {
     params: z.object({ nodeId: z.string().max(40) }),
     result: z.object({ url: z.string() }).nullable()
   },
+  'ffmpeg.status': { params: z.object({}), result: FfmpegStatusSchema },
+  /**
+   * Download and install the one FFmpeg build Coil pins. Takes no address, version or path: a UI can
+   * only say yes. Returns at once; progress and the outcome arrive as `ffmpeg` events.
+   */
+  'ffmpeg.install': { params: z.object({}), result: FfmpegStatusSchema },
   /** The cameras, capture cards and audio inputs on this computer, for a capture input to choose from. */
   'devices.list': { params: z.object({}), result: CaptureDevicesSchema },
   /**
@@ -151,6 +180,8 @@ export const HostRequestSchema = z.object({ method: z.string(), params: z.unknow
 export const HostEventSchema = z.discriminatedUnion('type', [
   ...EngineEventSchema.options,
   /** The set of secrets that have values changed. */
-  z.object({ type: z.literal('secrets'), secretIds: z.array(z.string()) })
+  z.object({ type: z.literal('secrets'), secretIds: z.array(z.string()) }),
+  /** An FFmpeg install moved on, finished or failed. */
+  z.object({ type: z.literal('ffmpeg'), status: FfmpegStatusSchema })
 ])
 export type HostEvent = z.infer<typeof HostEventSchema>
