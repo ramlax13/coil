@@ -51,3 +51,7 @@ apps/desktop/dist/
 # Built and packaged desktop app
 apps/desktop/out/
 apps/desktop/release/
+
+# Server set-up (docs/docker.md)
+coil.key
+/media/

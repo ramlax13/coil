@@ -1,0 +1,13 @@
+.git
+.github
+.binaries
+.env*
+.claude
+coil.key
+media
+**/node_modules
+**/out
+**/dist
+apps/desktop/release
+examples/secrets.json
+**/*.log

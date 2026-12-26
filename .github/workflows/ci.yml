@@ -50,3 +50,22 @@ jobs:
       - run: npm ci
       - run: npm run fetch-binaries
       - run: npm run test:integration
+
+  docker:
+    name: Docker image (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up as docs/docker.md says
+        run: |
+          openssl rand -base64 32 > coil.key
+          chmod 600 coil.key
+          mkdir -p media/hls
+          sudo chown -R 1000:1000 coil.key media
+      - run: sudo docker compose build
+      - name: Run it, crash it, restart it
+        run: sudo "$(command -v node)" tools/docker-smoke.mjs

@@ -1,6 +1,6 @@
 # Handoff: where Coil stands
 
-Last updated 2026-12-21. Start here if you are picking this project up. This page holds what the other documents
+Last updated 2026-12-26. Start here if you are picking this project up. This page holds what the other documents
 do not: the current state in one place, what has and has not been proven, the decisions that are waiting, and how
 work has been done so far. Keep it current: when one of these facts changes, change it here in the same commit.
 
@@ -31,6 +31,8 @@ work has been done so far. Keep it current: when one of these facts changes, cha
 - **Endurance evidence** has an offline [report check](windows-contribution.md#read-the-result).
   The default is twelve hours. **No twelve-hour run has passed yet.** The owner chose on 2026-12-21 to
   release the alpha first. Keep the original exit code and report with the tested commit (§14.27).
+- **Server version:** `Dockerfile` and `compose.yaml` run the engine and browser editor on Linux, reached over
+  SSH, and bring the pipeline and keys back after a restart. See [the guide](docker.md) and §14.30.
 - An installer and signing remain open. Running from source requires Node.js and FFmpeg 8 or newer.
   The Windows app offers to install a pinned FFmpeg when it finds none it can use (§14.29).
   Run `npm run test:package:windows` to verify the unsigned executable and exercise its window.

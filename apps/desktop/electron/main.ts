@@ -16,7 +16,7 @@ import type { MenuItemConstructorOptions, UtilityProcess } from 'electron'
 import { defaultStateDir, findFetchedMediamtx } from '@coil/engine/binaries'
 import { isFromEngine } from './protocol'
 import type { StartMessage, ToEngine } from './protocol'
-import { SecretVault } from './vault'
+import { SecretVault } from '@coil/engine/vault'
 
 /**
  * The desktop shell: one window around the editor, and the engine in a

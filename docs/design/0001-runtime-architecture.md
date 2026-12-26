@@ -1017,3 +1017,17 @@ The host API gained `ffmpeg.status` and `ffmpeg.install`. Neither takes a parame
 **Tested.** Unit tests cover a changed, longer or shortened file, a refused, failed or stalled download, closing in the middle, an incomplete archive and a real zip. `node tools/desktop-smoke.mjs --install-ffmpeg` hides this computer's FFmpeg and drives the real app.
 
 **Limits.** Windows x64 only. There is no cancel button and no way to remove the copy from inside the app. A network that needs a proxy may block the download; the guide gives the `winget` command.
+
+### 14.30 A server version in Docker (2026-12-26)
+
+**Why.** People who run streaming tools mostly run them on servers. `coil serve` already ran the engine and the browser editor without Electron, but keys lived in memory and nothing came back after a restart.
+
+**Built.** `serve --resume` records what is running in `app/running.json`: the pipeline as last applied, whether outputs are held, and what the operator switched on or off. It is written after each successful apply, start or stop of a block and rename, and deleted by Stop. It is separate from the autosaved pipeline, which can hold edits never applied. A damaged record starts nothing. The desktop app does not record or resume.
+
+`serve --vault-key` keeps keys with the desktop's `SecretVault`, now in the engine package, under AES-256-GCM with a key derived from a file the operator supplies. The wrong file stops the start and leaves the saved keys alone. Keys given through the environment or a secrets file win and are not saved.
+
+`Dockerfile` builds one bundled script, the editor and the pinned MediaMTX, on Ubuntu 26.04 for its FFmpeg 8 and Node 22. The process is not root. `compose.yaml` uses host networking, so the host server keeps all three of its checks and its loopback address, and an SSH tunnel is the way in.
+
+**Tested.** `serve.itest.ts` kills a real server mid-stream and starts it again: the running output returned, the stopped one stayed off, an unapplied edit was ignored, a preview came back held, a stopped pipeline stayed stopped and a damaged record started nothing. `tools/docker-smoke.mjs` does the same to the container in CI, and checks that the editor cannot be reached on the machine's own network address.
+
+**Limits.** No login or HTTPS. No published image. Not tested with a GPU, on ARM64, over a real SSH tunnel or on a cloud server. A pipeline refused at start is not tried again until the next restart. Two containers on one host collide on the editor's port and the state folder's lock.
