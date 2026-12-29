@@ -1,0 +1,31 @@
+# Coil on a Linux server. Set-up steps are in docs/docker.md.
+services:
+  coil:
+    build: .
+    image: coil:local
+    # The editor listens on the server's own 127.0.0.1 only, so it is reached through SSH. Host
+    # networking keeps it that way, and lets SRT, RTMP and multicast work without a list of ports.
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    environment:
+      COIL_VAULT_KEY_FILE: /run/secrets/coil_key
+      # Set COIL_TOKEN in .env to keep one editor address. Otherwise it changes at every start.
+      COIL_TOKEN: ${COIL_TOKEN:-}
+    secrets: [coil_key]
+    volumes:
+      - coil-state:/data
+      - ./media:/media
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }
+
+volumes:
+  coil-state:
+
+secrets:
+  # Encrypts the stream keys saved in coil-state. Create it once and keep a copy elsewhere.
+  coil_key:
+    file: ./coil.key

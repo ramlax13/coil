@@ -164,7 +164,15 @@ describe('backup source, end to end', () => {
       engine,
       waitFor('red on air by hand', async () => isRed(await onAir()), 40_000)
     )
-    expect(allRunning(engine, ['encode:enc', 'egress:out'])).toBe(true)
+    // The picture can be back a moment before the encoder has proven that its output time moves.
+    await explainOnFailure(
+      engine,
+      waitFor(
+        'the encoder and the output running',
+        () => allRunning(engine, ['encode:enc', 'egress:out']),
+        10_000
+      )
+    )
   })
 
   it('rejects connected frozen and black backups until a moving standby with sound qualifies', async () => {

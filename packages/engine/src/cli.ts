@@ -13,6 +13,7 @@ import { Engine } from './engine'
 import type { Secrets } from './engine'
 import { ingestAddress } from './hub/config'
 import { startHostServer } from './host/server'
+import { KeyedSecretStore, readVaultKey } from './host/keyed-secrets'
 import { HostService, MemorySecretStore } from './host/service'
 
 const USAGE = `coil: run a Coil pipeline without the desktop app
@@ -36,6 +37,10 @@ Options:
 Options for serve:
   --port <n>           Port to listen on, loopback only (default 4747)
   --open               Open the editor in your browser
+  --resume             Bring back what was running after a crash or a reboot. Held outputs stay held,
+                       and a pipeline you stopped stays stopped
+  --vault-key <file>   Keep stream keys across restarts, encrypted with the text in this file
+                       (or set COIL_VAULT_KEY_FILE). Without it they are held in memory only
 `
 
 const { values: flags, positionals } = parseArgs({
@@ -49,6 +54,8 @@ const { values: flags, positionals } = parseArgs({
     verbose: { type: 'boolean', default: false },
     port: { type: 'string' },
     open: { type: 'boolean', default: false },
+    resume: { type: 'boolean', default: false },
+    'vault-key': { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false }
   }
 })
@@ -255,12 +262,20 @@ function openInBrowser(url: string): void {
 
 async function serve(): Promise<void> {
   const stateDir = flags['state-dir'] ? resolve(flags['state-dir']) : defaultStateDir()
+  const appDir = join(stateDir, 'app')
+  const keyFile = flags['vault-key'] ?? process.env.COIL_VAULT_KEY_FILE
+  const vaultKey = keyFile ? readVaultKey(resolve(keyFile)) : undefined
   const engine = new Engine({ stateDir })
+  // Claims the state folder: nothing in it is read or written before this.
   await engine.init()
+  const keyed = vaultKey
+    ? await KeyedSecretStore.open(join(appDir, 'keys.json'), vaultKey, loadSecrets())
+    : undefined
   const host = new HostService({
     engine,
-    secrets: new MemorySecretStore(loadSecrets()),
-    appDir: join(stateDir, 'app')
+    secrets: keyed ?? new MemorySecretStore(loadSecrets()),
+    appDir,
+    remember: flags.resume
   })
   // The built editor, when this is run from a checkout.
   const built = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'apps', 'desktop', 'dist')
@@ -281,10 +296,18 @@ async function serve(): Promise<void> {
     await server.close()
     host.dispose()
     await engine.shutdown()
+    await keyed?.flush()
     process.exit(0)
   }
   process.on('SIGINT', () => void shutdown())
   process.on('SIGTERM', () => void shutdown())
+
+  if (flags.resume)
+    void host.resume().then((result) => {
+      if (!result || stopping) return
+      out(result.ok ? 'Brought back the pipeline that was running.' : 'Could not bring the pipeline back:')
+      printDiagnostics(result.diagnostics)
+    })
 
   if (devOrigin) {
     out(`Coil backend listening on 127.0.0.1:${server.port} for the dev server at ${devOrigin}`)
@@ -292,7 +315,11 @@ async function serve(): Promise<void> {
   }
   out(`Coil editor: ${server.url}`)
   out('This address contains an access token. Anyone who has it can control your pipeline; do not share it.')
-  out('Press Ctrl+C to stop. Stream keys entered in the editor are kept in memory until then.')
+  out(
+    keyed
+      ? 'Press Ctrl+C to stop. Stream keys entered in the editor are kept, encrypted.'
+      : 'Press Ctrl+C to stop. Stream keys entered in the editor are kept in memory until then.'
+  )
   if (flags.open) openInBrowser(server.url)
 }
 

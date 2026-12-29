@@ -150,7 +150,8 @@ activity and diagnostics, an active-stop prompt and the Windows contribution exa
   looking at an input without running the encoders
 - Holding outputs, and starting and stopping blocks, from the command line
 - A remote-control API and web dashboard
-- Headless server mode
+- For the server version (`docs/docker.md`, design §14.30): a login and HTTPS so SSH is not needed, a published
+  image, GPU encoding in the container, and trying again by itself when a pipeline is refused at start
 - Pipeline templates
 - Instant replay and clip export from a rolling buffer
 

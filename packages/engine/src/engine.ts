@@ -412,7 +412,12 @@ export class Engine {
   apply(
     rawDoc: unknown,
     secrets: Secrets = {},
-    opts: { outputs?: RunState['outputs']; expectedPlanId?: string } = {}
+    opts: {
+      outputs?: RunState['outputs']
+      /** Blocks already switched on or off by hand, when bringing back an earlier run. Start only. */
+      overrides?: Readonly<Record<string, boolean>>
+      expectedPlanId?: string
+    } = {}
   ): Promise<ApplyResult> {
     return this.exclusive(async () => {
       if (this.stale(opts.expectedPlanId))
@@ -435,7 +440,11 @@ export class Engine {
       if (!parsed.ok) return this.reject(parsed.diagnostics)
       const run: RunState = this.current
         ? switchBlocks(parsed.doc, this.run, {})
-        : { outputs: opts.outputs ?? 'run', overrides: new Map() }
+        : switchBlocks(
+            parsed.doc,
+            { outputs: opts.outputs ?? 'run', overrides: new Map(Object.entries(opts.overrides ?? {})) },
+            {}
+          )
       return this.converge(parsed.doc, { ...secrets }, run, true)
     })
   }
@@ -505,6 +514,23 @@ export class Engine {
       }
       return skipped.length > 0 ? { ...result, skipped: skipped.sort() } : result
     })
+  }
+
+  /**
+   * What it would take to bring this run back after a restart: the pipeline as last applied, and
+   * which blocks the operator has switched off. Null while nothing runs. Holds no secret values.
+   */
+  running(): { doc: PipelineDoc; outputs: RunState['outputs']; overrides: Record<string, boolean> } | null {
+    if (!this.doc || !this.current) return null
+    const nodes = this.doc.nodes.map(({ label: _old, ...n }) => {
+      const label = this.names.get(n.id)
+      return label ? { ...n, label } : n
+    })
+    return {
+      doc: { ...this.doc, nodes },
+      outputs: this.run.outputs,
+      overrides: Object.fromEntries(this.run.overrides)
+    }
   }
 
   /** Tell the engine what blocks are called now, for its messages. Restarts nothing. */

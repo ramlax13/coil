@@ -11,7 +11,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./binaries": "./src/binaries.ts"
+    "./binaries": "./src/binaries.ts",
+    "./vault": "./src/host/vault.ts"
   },
   "bin": {
     "coil": "./src/cli.ts"

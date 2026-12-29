@@ -84,6 +84,11 @@ npm run fetch-binaries
 
 `fetch-binaries` downloads the pinned MediaMTX release and verifies its SHA-256 before unpacking it.
 
+### Run it on a server
+
+Coil also runs on a Linux server in Docker, with the same editor in your browser over SSH. It picks up where it
+left off after a restart. See [Run Coil on a server](docs/docker.md).
+
 ### Open the editor
 
 ```bash
@@ -185,6 +190,9 @@ npm run engine -- preflight <pipeline.json>   Check the pipeline and this machin
 npm run engine -- blocks                      List the block types
 npm run engine -- serve [--open]              Run the editor's backend and serve the built editor
 ```
+
+`serve` takes `--resume` to bring back what was running after a crash or a reboot, and `--vault-key <file>` to
+keep stream keys across restarts, encrypted. The [server version](docs/docker.md) uses both.
 
 Useful `run` options:
 
@@ -352,6 +360,7 @@ tools/fetch-binaries pinned MediaMTX download with checksum verification
 tools/desktop-smoke  end-to-end test of the built desktop app
 tools/brand.mjs      draws the logo and icons (npm run brand)
 docs/handoff.md      where the project stands: start here when picking it up
+docs/docker.md       running Coil on a Linux server
 docs/brand.md        the name, logo, colours and voice
 docs/design/         architecture, milestones, and what was built (one dated section per feature)
 docs/backlog.md      what is not built

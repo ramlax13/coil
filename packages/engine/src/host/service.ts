@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { hasErrors, HostMethods, NodeIdSchema } from '@coil/schema'
@@ -11,7 +11,8 @@ import type {
   HostResult,
   PreviewSink
 } from '@coil/schema'
-import type { Engine } from '../engine'
+import { z } from 'zod'
+import type { ApplyResult, Engine } from '../engine'
 import { InstallError } from '../ffmpeg-install'
 
 /** Where secret values live. The host never hands values back to a UI; it only uses them to run pipelines. */
@@ -60,7 +61,17 @@ export interface HostServiceOptions {
   secrets: SecretStore
   /** Directory for the autosaved pipeline. */
   appDir: string
+  /** Record what is running, so `resume` can bring it back after a crash or a reboot. */
+  remember?: boolean
 }
+
+/** What was running, kept apart from the autosaved pipeline, which may hold edits never applied. */
+const RunRecordSchema = z.object({
+  version: z.literal(1),
+  doc: z.unknown(),
+  outputs: z.enum(['run', 'hold']),
+  overrides: z.record(z.string(), z.boolean())
+})
 
 function lanAddress(): string {
   for (const list of Object.values(networkInterfaces())) {
@@ -78,6 +89,7 @@ function lanAddress(): string {
 export class HostService {
   private readonly listeners = new Set<(event: HostEvent) => void>()
   private readonly docPath: string
+  private readonly runPath: string
   private install: FfmpegInstall | null = null
   private installError: string | null = null
   private readonly stopListening: () => void
@@ -85,6 +97,7 @@ export class HostService {
   constructor(private readonly opts: HostServiceOptions) {
     mkdirSync(opts.appDir, { recursive: true })
     this.docPath = join(opts.appDir, 'pipeline.json')
+    this.runPath = join(opts.appDir, 'running.json')
     this.stopListening = opts.engine.on((event) => this.emit(event))
   }
 
@@ -96,6 +109,53 @@ export class HostService {
   dispose(): void {
     this.stopListening()
     this.listeners.clear()
+  }
+
+  /**
+   * Bring back what was running when this process last ended without being told to stop. Null if
+   * nothing was. An output that was held or stopped stays off. The record is kept if the start is
+   * refused, so the next restart tries again.
+   */
+  async resume(): Promise<ApplyResult | null> {
+    let text: string
+    try {
+      text = readFileSync(this.runPath, 'utf8')
+    } catch {
+      return null
+    }
+    let record: z.infer<typeof RunRecordSchema>
+    try {
+      record = RunRecordSchema.parse(JSON.parse(text))
+    } catch {
+      // Never guess at what should go on air.
+      const message = 'The record of what was running is damaged, so nothing was started.'
+      return { ok: false, diagnostics: [{ severity: 'error', code: 'resume.damaged', message }] }
+    }
+    return this.opts.engine.apply(record.doc, this.opts.secrets.all(), {
+      outputs: record.outputs,
+      overrides: record.overrides
+    })
+  }
+
+  /** Keep the record in step with what the operator last asked for. */
+  private record(): void {
+    if (!this.opts.remember) return
+    const running = this.opts.engine.running()
+    const tmp = this.runPath + '.tmp'
+    try {
+      if (running) {
+        writeFileSync(tmp, JSON.stringify({ version: 1, ...running }), { mode: 0o600 })
+        renameSync(tmp, this.runPath)
+      } else rmSync(this.runPath, { force: true })
+    } catch {
+      // An old record could put back on air what was just taken off. No record is the safer failure.
+      try {
+        rmSync(this.runPath, { force: true })
+      } catch {
+        // Nothing more can be done from here.
+      }
+      console.error('Could not record what is running: it will not come back after a restart.')
+    }
   }
 
   /**
@@ -164,21 +224,30 @@ export class HostService {
       }
     },
 
-    'engine.apply': ({ doc, outputs, expectedPlanId }) =>
-      this.opts.engine.apply(doc, this.opts.secrets.all(), {
+    'engine.apply': async ({ doc, outputs, expectedPlanId }) => {
+      const result = await this.opts.engine.apply(doc, this.opts.secrets.all(), {
         ...(outputs ? { outputs } : {}),
         ...(expectedPlanId ? { expectedPlanId } : {})
-      }),
+      })
+      if (result.ok) this.record()
+      return result
+    },
 
-    'engine.setRunning': (change) => this.opts.engine.setRunning(change, this.opts.secrets.all()),
+    'engine.setRunning': async (change) => {
+      const result = await this.opts.engine.setRunning(change, this.opts.secrets.all())
+      if (result.ok) this.record()
+      return result
+    },
 
     'engine.rename': ({ names, expectedPlanId }) => {
       this.opts.engine.rename(names, expectedPlanId)
+      if (this.opts.engine.running()) this.record()
       return null
     },
 
     'engine.stop': async ({ expectedPlanId }) => {
       await this.opts.engine.stop(expectedPlanId)
+      this.record()
       return null
     },
 

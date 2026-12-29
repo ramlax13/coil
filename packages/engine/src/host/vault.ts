@@ -33,6 +33,8 @@ interface Entry {
 export class SecretVault {
   private readonly entries = new Map<string, Entry>()
   private writing: Promise<void> = Promise.resolve()
+  /** Ids on disk that this cipher could not read. The next change drops them from the file. */
+  readonly unreadable: string[] = []
 
   private constructor(
     private readonly file: string,
@@ -65,6 +67,7 @@ export class SecretVault {
         rewrite ||= stale
       } catch {
         // Encrypted under another login or on another machine. The user enters that key again.
+        vault.unreadable.push(id)
       }
     }
     if (rewrite) vault.save()

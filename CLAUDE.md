@@ -96,7 +96,7 @@ PipelineDoc ──compile──► RunPlan ──diff against running──► s
 | `packages/engine/src/host/server.ts`      | Loopback HTTP transport for the host API, plus static file serving                         |
 | `apps/desktop/electron/main.ts`           | Electron main: the window, the engine process, quit handling, file chooser                 |
 | `apps/desktop/electron/engine-process.ts` | The engine's utility process: Engine + HostService + loopback host server                  |
-| `apps/desktop/electron/vault.ts`          | Keys encrypted at rest through `safeStorage`; never written in the clear                   |
+| `packages/engine/src/host/vault.ts`       | Keys encrypted at rest through `safeStorage`; never written in the clear                   |
 | `apps/desktop/electron/preload.ts`        | The one function the page gets from the shell (`coilShell.pick`)                           |
 | `tools/brand.mjs`                         | Draws the logo, icon and favicon; renders the bitmaps (`npm run brand`)                    |
 | `tools/desktop-smoke.mjs`                 | End-to-end test of the built or packaged app over the DevTools protocol                    |
@@ -219,6 +219,14 @@ These come from measured failures (design §13). Do not "simplify" them away.
 - **The desktop window is an ordinary sandboxed page** (`sandbox`, `contextIsolation`, no Node integration, no
   navigation away from the engine's origin, no new windows). The preload exposes one function, a file chooser
   that returns a path. Do not add anything to it that reads a file, runs a command or returns a key.
+- **On a server, keys are saved only under a key file the operator supplies** (`keyed-secrets.ts`). A key that does
+  not open the saved ones stops the start: carrying on would erase them at the next change. Never generate the
+  key file next to the data it protects.
+- **What `serve --resume` brings back is what was applied, with what was off still off** (`running.json`). Never
+  resume from the autosaved pipeline, which holds edits nobody applied. Pressing Stop deletes the record, and a
+  record that cannot be written or read must lead to nothing on air, never to an older run.
+- **The container uses host networking so the editor can stay on loopback.** Do not bind the host server to
+  0.0.0.0 to make a published port work.
 - **Keys are decrypted in the Electron main process and held in the engine process; the page never has them.**
   `SecretVault` writes ciphertext only, and writes nothing if the OS offers no key store.
 - **Quitting the desktop app stops the engine first and waits for it** (`requestQuit` in `main.ts`): every
