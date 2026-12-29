@@ -24,7 +24,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && (getent passwd 1000 >/dev/null && userdel -r "$(getent passwd 1000 | cut -d: -f1)" || true) \
  && useradd --uid 1000 --user-group --no-create-home --home-dir /data coil \
- && mkdir /data /media \
+ && mkdir -p /data /media \
  && chown coil:coil /data /media
 COPY --from=build /out /app
 RUN mv /app/mediamtx /usr/local/bin/mediamtx
